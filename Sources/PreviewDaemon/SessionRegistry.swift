@@ -34,6 +34,22 @@ public actor SessionRegistry {
         return true
     }
 
+    /// Stops every session nobody has watched for longer than `limit` seconds, saying why first, so
+    /// that a simulator is not held for ever by a viewer that closed the tab. Returns what it ended.
+    public func reapIdle(olderThan limit: TimeInterval, now: Date = Date()) async -> [String] {
+        var idle: [String] = []
+        for (id, session) in sessions {
+            if await session.idleSeconds(now: now) > limit { idle.append(id) }
+        }
+        var reaped: [String] = []
+        for id in idle.sorted() {
+            guard let session = sessions[id], await session.idleSeconds(now: now) > limit else { continue }
+            await session.emitExternal(kind: "session.idle", message: "Nobody was watching, so it was stopped")
+            if await remove(id) { reaped.append(id) }
+        }
+        return reaped
+    }
+
     public func shutdown() async {
         for id in Array(sessions.keys) { _ = await remove(id) }
     }

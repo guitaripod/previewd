@@ -87,6 +87,17 @@ public actor PreviewSession {
         eventSinks[sink] = nil
     }
 
+    /// How long nobody has watched this session, for the registry's reaper.
+    public func idleSeconds(now: Date = Date()) async -> TimeInterval {
+        await hub.idleSeconds(now: now)
+    }
+
+    /// Lets the registry put a word in the session's story before it ends it, so a client that was
+    /// away reads why the session is gone.
+    public func emitExternal(kind: String, message: String?) {
+        emit(kind, message)
+    }
+
     private func emit(_ kind: String, _ message: String? = nil, build: BuildReport? = nil) {
         let event = SessionEvent(
             seq: (events.last?.seq ?? 0) + 1, at: Date(), kind: kind, message: message, state: state, build: build)

@@ -16,7 +16,16 @@ public actor HostReader {
         self.tool = tool
     }
 
-    public func status(access: String?) async -> PreviewStatus {
+    /// The host's facts as seen by one request: what is cached is the machine, and how this caller
+    /// was let in is stamped on a copy, since two callers a second apart came in different doors.
+    public func status(access: String?, accessLogin: String? = nil) async -> PreviewStatus {
+        var status = await machine()
+        status.access = access
+        status.accessLogin = accessLogin
+        return status
+    }
+
+    private func machine() async -> PreviewStatus {
         if let cached, Date().timeIntervalSince(cached.at) < 20 { return cached.status }
         var xcode: XcodeFacts?
         if let output = try? await ProcessRunner.run("/usr/bin/xcodebuild", ["-version"], timeout: 30), output.succeeded {
@@ -42,8 +51,7 @@ public actor HostReader {
             xcode: xcode, runtimes: runtimes,
             streaming: StreamingFacts(
                 encodings: ["mjpeg"], maximumFramesPerSecond: 60, touch: false,
-                tool: tool.locate() == nil ? nil : "sim-video \(SimVideoRelease.version)"),
-            access: access)
+                tool: tool.locate() == nil ? nil : "sim-video \(SimVideoRelease.version)"))
         cached = (Date(), status)
         return status
     }
@@ -68,26 +76,6 @@ private func decodeBody<T: Decodable>(_ request: Request, as type: T.Type) async
     return try PreviewJSON.decoder.decode(T.self, from: Data(buffer.readableBytesView))
 }
 
-/// Refuses every request that does not carry the daemon's password, when it has one. A daemon
-/// bound to loopback for local use runs without; one that listens on a network never should.
-struct PasswordMiddleware<Context: RequestContext>: RouterMiddleware {
-    let expected: String
-
-    func handle(_ request: Request, context: Context, next: (Request, Context) async throws -> Response) async throws
-        -> Response
-    {
-        guard let header = request.headers[.authorization], header.hasPrefix("Basic "),
-            let decoded = Data(base64Encoded: String(header.dropFirst(6))).map({ String(decoding: $0, as: UTF8.self) }),
-            decoded.split(separator: ":", maxSplits: 1).last.map(String.init) == expected
-        else {
-            var headers = HTTPFields()
-            headers[.wwwAuthenticate] = "Basic realm=\"previewd\""
-            return Response(status: .unauthorized, headers: headers)
-        }
-        return try await next(request, context)
-    }
-}
-
 private enum StreamItem: Sendable {
     case frame(PreviewFrame)
     case beat
@@ -95,14 +83,15 @@ private enum StreamItem: Sendable {
 
 public enum PreviewServer {
     public static func router(
-        registry: SessionRegistry, doctor: Doctor, fixes: FixCenter, facts: HostReader, password: String?
-    ) -> Router<BasicRequestContext> {
-        let router = Router()
-        if let password { router.add(middleware: PasswordMiddleware(expected: password)) }
-        let access = password == nil ? "open" : "password"
+        registry: SessionRegistry, doctor: Doctor, fixes: FixCenter, facts: HostReader, password: String?,
+        gate: TailnetGate? = nil
+    ) -> Router<PreviewRequestContext> {
+        let router = Router(context: PreviewRequestContext.self)
+        router.add(middleware: AccessMiddleware(password: password, gate: gate))
 
-        router.get("status") { _, _ in
-            jsonResponse(await facts.status(access: access))
+        router.get("status") { _, context in
+            let grant = context.access ?? .open
+            return jsonResponse(await facts.status(access: grant.mode, accessLogin: grant.login))
         }
 
         router.get("doctor") { _, _ in

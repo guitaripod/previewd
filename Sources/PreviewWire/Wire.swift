@@ -30,10 +30,11 @@ public struct PreviewStatus: Codable, Sendable, Equatable {
     public var runtimes: [RuntimeFact]
     public var streaming: StreamingFacts
     public var access: String?
+    public var accessLogin: String?
 
     public init(
         proto: Int = PreviewProto.current, version: String, host: HostFacts, xcode: XcodeFacts?,
-        runtimes: [RuntimeFact], streaming: StreamingFacts, access: String? = nil
+        runtimes: [RuntimeFact], streaming: StreamingFacts, access: String? = nil, accessLogin: String? = nil
     ) {
         self.proto = proto
         self.version = version
@@ -42,6 +43,7 @@ public struct PreviewStatus: Codable, Sendable, Equatable {
         self.runtimes = runtimes
         self.streaming = streaming
         self.access = access
+        self.accessLogin = accessLogin
     }
 }
 

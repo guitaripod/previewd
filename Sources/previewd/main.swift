@@ -6,6 +6,10 @@ struct Options {
     var host = "127.0.0.1"
     var port = 4300
     var home = Options.defaultHome
+    var listen: String?
+    var idleMinutes = 20
+    var url = ProcessInfo.processInfo.environment["PREVIEWD_URL"] ?? "http://127.0.0.1:4300"
+    var project: String?
     var password: String? = ProcessInfo.processInfo.environment["PREVIEWD_PASSWORD"]
 
     static var defaultHome: String {
@@ -27,6 +31,10 @@ func parse(_ arguments: [String]) -> (command: String, options: Options) {
         switch argument {
         case "--host": if let next { options.host = next; index += 1 }
         case "--port": if let next, let value = Int(next) { options.port = value; index += 1 }
+        case "--listen": if let next { options.listen = next; index += 1 }
+        case "--idle-minutes": if let next, let value = Int(next), value >= 0 { options.idleMinutes = value; index += 1 }
+        case "--url": if let next { options.url = next; index += 1 }
+        case "--project": if let next { options.project = next; index += 1 }
         case "--home": if let next { options.home = next; index += 1 }
         case "--password": if let next { options.password = next; index += 1 }
         default: if !argument.hasPrefix("--") { command = argument }
@@ -44,6 +52,21 @@ func makeContext(_ options: Options) -> SessionContext {
         tool: SimVideoTool(home: options.home), deviceSet: set)
 }
 
+/// Where to bind. `--listen` wins over `--host`: `loopback` is this Mac only, `tailnet` is the
+/// address Tailscale gave it, and anything else is taken as an address. When Tailscale cannot name
+/// one, every interface is the fallback, which the safety rule then allows only behind a door.
+func resolveHost(_ options: Options, cli: String?) async -> String {
+    switch options.listen {
+    case nil: return options.host
+    case "loopback": return "127.0.0.1"
+    case "tailnet":
+        if let cli, let address = await TailnetGate.tailnetAddress(cli: cli) { return address }
+        print("Tailscale gave this Mac no tailnet address, so previewd will listen on every interface behind its door.")
+        return "0.0.0.0"
+    case .some(let address): return address
+    }
+}
+
 let (command, options) = parse(Array(CommandLine.arguments.dropFirst()))
 nonisolated(unsafe) var heldLock: InstanceLock?
 
@@ -56,12 +79,29 @@ case "doctor":
     for check in await doctor.run() {
         print("\(check.state.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0)) \(check.title)\(check.detail.map { " — \($0)" } ?? "")")
     }
+case "mcp":
+    guard let base = URL(string: options.url) else {
+        FileHandle.standardError.write(Data("previewd mcp: \(options.url) is not an address\n".utf8))
+        exit(2)
+    }
+    let backend = HTTPPreviewBackend(base: base, password: options.password)
+    await MCPServer(backend: backend, project: options.project, version: PreviewDaemonInfo.version).run()
 default:
     guard let lock = InstanceLock(directory: options.home) else {
         print("previewd is already running for \(options.home)")
         exit(3)
     }
     heldLock = lock
+    let policy = TailnetPolicy.parse(ProcessInfo.processInfo.environment["PREVIEWD_TAILNET_AUTH"])
+    let cli = TailnetGate.locateCLI()
+    let host = await resolveHost(options, cli: cli)
+    if case .refused(let sentence) = ListenSafety.check(
+        host: host, password: options.password, policy: policy, cliFound: cli != nil)
+    {
+        print(sentence)
+        exit(2)
+    }
+    let gate = policy != .off && cli != nil ? TailnetGate(policy: policy, cli: cli) : nil
     let context = makeContext(options)
     let registry = SessionRegistry(context: context)
     let cleared = await registry.clearOrphans()
@@ -70,15 +110,28 @@ default:
     let fixes = FixCenter(tool: context.tool)
     let facts = HostReader(simulator: context.simulator, tool: context.tool)
     let router = PreviewServer.router(
-        registry: registry, doctor: doctor, fixes: fixes, facts: facts, password: options.password)
+        registry: registry, doctor: doctor, fixes: fixes, facts: facts, password: options.password,
+        gate: gate)
     let app = Application(
         router: router,
-        configuration: .init(address: .hostname(options.host, port: options.port), serverName: "previewd"))
-    print("previewd \(PreviewDaemonInfo.version) listening on \(options.host):\(options.port), home \(options.home)")
+        configuration: .init(address: .hostname(host, port: options.port), serverName: "previewd"))
+    print("previewd \(PreviewDaemonInfo.version) listening on \(host):\(options.port), home \(options.home)")
+    let limit = TimeInterval(options.idleMinutes * 60)
+    let reaper: Task<Void, Never>? =
+        limit > 0
+        ? Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                for id in await registry.reapIdle(olderThan: limit) {
+                    print("stopped session \(id): nobody was watching")
+                }
+            }
+        } : nil
     do {
         try await app.runService()
     } catch {
         print("previewd stopped: \(error)")
     }
+    reaper?.cancel()
     await registry.shutdown()
 }

@@ -15,8 +15,11 @@ public actor FrameHub {
     public private(set) var size: FrameInfo?
     private var next = 1
     private var subscribers: [UUID: AsyncStream<PreviewFrame>.Continuation] = [:]
+    public private(set) var lastWatched: Date
 
-    public init() {}
+    public init(created: Date = Date()) {
+        lastWatched = created
+    }
 
     public func publish(_ jpeg: Data, microseconds: UInt64) {
         let frame = PreviewFrame(sequence: next, microseconds: microseconds, jpeg: jpeg)
@@ -28,7 +31,8 @@ public actor FrameHub {
         for continuation in subscribers.values { continuation.yield(frame) }
     }
 
-    public func subscribe() -> (id: UUID, frames: AsyncStream<PreviewFrame>) {
+    public func subscribe(now: Date = Date()) -> (id: UUID, frames: AsyncStream<PreviewFrame>) {
+        lastWatched = now
         let id = UUID()
         let (stream, continuation) = AsyncStream<PreviewFrame>.makeStream(bufferingPolicy: .bufferingNewest(1))
         subscribers[id] = continuation
@@ -36,17 +40,27 @@ public actor FrameHub {
         return (id, stream)
     }
 
-    public func unsubscribe(_ id: UUID) {
-        subscribers[id]?.finish()
-        subscribers[id] = nil
+    public func unsubscribe(_ id: UUID, now: Date = Date()) {
+        guard let continuation = subscribers.removeValue(forKey: id) else { return }
+        continuation.finish()
+        lastWatched = now
     }
 
-    public func finish() {
+    public func finish(now: Date = Date()) {
+        if !subscribers.isEmpty { lastWatched = now }
         for continuation in subscribers.values { continuation.finish() }
         subscribers.removeAll()
     }
 
     public var watchers: Int { subscribers.count }
+
+    /// How long nobody has been looking: nothing while anyone is, otherwise the time since the last
+    /// viewer left, or since the hub began if none ever came. A session that is only costing a
+    /// simulator is told by this.
+    public func idleSeconds(now: Date = Date()) -> TimeInterval {
+        guard subscribers.isEmpty else { return 0 }
+        return max(0, now.timeIntervalSince(lastWatched))
+    }
 }
 
 /// Reads the size out of a JPEG without decoding it: the first start-of-frame marker says.
