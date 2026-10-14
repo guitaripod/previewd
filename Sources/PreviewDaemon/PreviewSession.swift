@@ -10,11 +10,18 @@ public struct SessionContext: Sendable {
     public var deviceSet: String
     public var streamScale: Double
     public var streamQuality: Double
+    public var contributors: [any LaunchContributor]
+    public var buildSettings: [String]
+    public var fastPath: (any ReloadStrategy)?
 
     public init(
         simulator: any SimulatorControl, builder: XcodeBuilder, tool: SimVideoTool, deviceSet: String,
-        streamScale: Double = 0.5, streamQuality: Double = 0.7
+        streamScale: Double = 0.5, streamQuality: Double = 0.7, contributors: [any LaunchContributor] = [],
+        buildSettings: [String] = [], fastPath: (any ReloadStrategy)? = nil
     ) {
+        self.contributors = contributors
+        self.buildSettings = buildSettings
+        self.fastPath = fastPath
         self.simulator = simulator
         self.builder = builder
         self.tool = tool
@@ -195,7 +202,9 @@ public actor PreviewSession {
     private func firstBuild() async {
         guard let project, let scheme else { return }
         transition(.building, "Building your app")
-        let outcome = await context.builder.build(project, scheme: scheme, trigger: "first", path: .first) { [weak self] stage in
+        let outcome = await context.builder.build(
+            project, scheme: scheme, trigger: "first", path: .first, settings: context.buildSettings
+        ) { [weak self] stage in
             guard let self else { return }
             Task { await self.noteStage(stage) }
         }
@@ -214,14 +223,27 @@ public actor PreviewSession {
         if step != stage { step = stage }
     }
 
+    private func launchApp(_ product: BuildProduct) async throws -> Int32 {
+        var arguments = request.launchArguments
+        var environment = request.environment
+        var libraries: [String] = []
+        for contributor in context.contributors {
+            let extra = await contributor.additions(sessionID: id, deviceUDID: device.udid, product: product)
+            libraries += extra.libraries
+            arguments += extra.arguments
+            environment.merge(extra.environment) { _, new in new }
+        }
+        if !libraries.isEmpty { environment["DYLD_INSERT_LIBRARIES"] = libraries.joined(separator: ":") }
+        return try await context.simulator.launch(
+            device.udid, bundleID: product.bundleID, arguments: arguments, environment: environment)
+    }
+
     private func deliver(_ product: BuildProduct, report: BuildReport) async {
         do {
             transition(state == .live ? .live : .installing, "Installing")
             try await context.simulator.install(device.udid, app: product.appPath)
             transition(state == .live ? .live : .launching, "Opening your app")
-            launchedPID = try await context.simulator.launch(
-                device.udid, bundleID: product.bundleID, arguments: request.launchArguments,
-                environment: request.environment)
+            launchedPID = try await launchApp(product)
             app = AppInfo(name: product.name, bundleID: product.bundleID)
             transition(.live, nil)
             emit("build.done", "Shown in \(String(format: "%.1f", report.seconds)) s", build: report)
@@ -244,8 +266,22 @@ public actor PreviewSession {
             step = "Updating"
             emit("build.start", trigger)
             let started = ContinuousClock.now
+            if trigger == "edit", product != nil, let fast = context.fastPath {
+                switch await fast.reload(
+                    session: id, deviceUDID: device.udid, project: project, scheme: scheme, trigger: trigger)
+                {
+                case .handled(let report):
+                    lastBuild = report
+                    step = nil
+                    emit("build.done", "Shown in \(String(format: "%.1f", report.seconds)) s", build: report)
+                    continue
+                case .fallback(let reason):
+                    emit("reload.fallback", reason)
+                }
+            }
             let outcome = await context.builder.build(
-                project, scheme: scheme, trigger: trigger, path: .rebuilt, reusing: self.product
+                project, scheme: scheme, trigger: trigger, path: .rebuilt, reusing: self.product,
+                settings: context.buildSettings
             ) { [weak self] stage in
                 guard let self else { return }
                 Task { await self.noteStage(stage) }
@@ -271,9 +307,7 @@ public actor PreviewSession {
         if let arguments { request.launchArguments = arguments }
         monitor?.cancel()
         do {
-            launchedPID = try await context.simulator.launch(
-                device.udid, bundleID: product.bundleID, arguments: request.launchArguments,
-                environment: request.environment)
+            launchedPID = try await launchApp(product)
             emit("app.relaunch", request.launchArguments.joined(separator: " "))
             startMonitoring()
         } catch {
@@ -333,9 +367,7 @@ public actor PreviewSession {
         restarts += 1
         let started = ContinuousClock.now
         do {
-            launchedPID = try await context.simulator.launch(
-                device.udid, bundleID: product.bundleID, arguments: request.launchArguments,
-                environment: request.environment)
+            launchedPID = try await launchApp(product)
             let took = ContinuousClock.now - started
             let seconds = Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
             emit("app.recovered", "Opened it again on the same screen in \(String(format: "%.1f", seconds)) s")
@@ -351,6 +383,7 @@ public actor PreviewSession {
         setup?.cancel()
         watcher?.cancel()
         monitor?.cancel()
+        await context.fastPath?.sessionEnded(id)
         if let stream { await stream.stop() }
         if let product, !device.udid.isEmpty { try? await context.simulator.terminate(device.udid, bundleID: product.bundleID) }
         if !device.udid.isEmpty {

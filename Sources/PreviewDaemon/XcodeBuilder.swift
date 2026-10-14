@@ -129,7 +129,7 @@ public struct XcodeBuilder: Sendable {
 
     public func build(
         _ project: ResolvedProject, scheme: String, trigger: String, path: ReloadPath, reusing known: BuildProduct? = nil,
-        onProgress: @escaping @Sendable (String) -> Void = { _ in }
+        settings: [String] = [], onProgress: @escaping @Sendable (String) -> Void = { _ in }
     ) async -> BuildOutcome {
         let clock = ContinuousClock()
         let start = clock.now
@@ -141,7 +141,7 @@ public struct XcodeBuilder: Sendable {
                 "/usr/bin/xcodebuild",
                 [project.flag, project.container, "-scheme", scheme, "-configuration", "Debug", "-sdk",
                     "iphonesimulator", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath",
-                    derivedData(for: project), "build", "COMPILER_INDEX_STORE_ENABLE=NO"],
+                    derivedData(for: project), "build", "COMPILER_INDEX_STORE_ENABLE=NO"] + settings,
                 timeout: 1800
             ) { line in
                 reader.read(line)
