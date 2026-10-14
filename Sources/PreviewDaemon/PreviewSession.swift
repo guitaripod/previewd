@@ -1,0 +1,376 @@
+import Foundation
+import PreviewWire
+
+/// Everything a session needs from the machine it runs on, gathered so a session can be built
+/// against fakes in a test and against the real Mac in service.
+public struct SessionContext: Sendable {
+    public var simulator: any SimulatorControl
+    public var builder: XcodeBuilder
+    public var tool: SimVideoTool
+    public var deviceSet: String
+    public var streamScale: Double
+    public var streamQuality: Double
+
+    public init(
+        simulator: any SimulatorControl, builder: XcodeBuilder, tool: SimVideoTool, deviceSet: String,
+        streamScale: Double = 0.5, streamQuality: Double = 0.7
+    ) {
+        self.simulator = simulator
+        self.builder = builder
+        self.tool = tool
+        self.deviceSet = deviceSet
+        self.streamScale = streamScale
+        self.streamQuality = streamQuality
+    }
+}
+
+/// One person's preview of one app on one simulator: the device it owns, the picture it streams,
+/// and the loop that turns an edit into a new picture. It is the unit that fails, restarts and
+/// cleans up after itself, so that no other session, and no other simulator on the Mac, is
+/// touched when it does.
+public actor PreviewSession {
+    public nonisolated let id: String
+    public nonisolated let hub = FrameHub()
+
+    private var request: SessionRequest
+    private let context: SessionContext
+    private var state: SessionState = .preparing
+    private var step: String? = "Starting"
+    private var device: DeviceInfo
+    private var app: AppInfo?
+    private var lastBuild: BuildReport?
+    private var restarts = 0
+    private let startedAt = Date()
+    private var events: [SessionEvent] = []
+    private var eventSinks: [UUID: AsyncStream<SessionEvent>.Continuation] = [:]
+    private var stream: SimVideoStream?
+    private var streamRestarts: [Date] = []
+    private var watcher: Task<Void, Never>?
+    private var monitor: Task<Void, Never>?
+    private var setup: Task<Void, Never>?
+    private var project: ResolvedProject?
+    private var scheme: String?
+    private var product: BuildProduct?
+    private var building = false
+    private var rebuildPending = false
+    private var stopping = false
+    private var appRestarts: [Date] = []
+    private var launchedPID: Int32?
+
+    public init(id: String, request: SessionRequest, context: SessionContext) {
+        self.id = id
+        self.request = request
+        self.context = context
+        device = DeviceInfo(udid: "", name: "pv-\(id)", deviceType: request.deviceType, runtime: request.runtime ?? "")
+    }
+
+    public func info() async -> SessionInfo {
+        SessionInfo(
+            id: id, state: state, step: step, device: device, app: app, project: request.project,
+            lastBuild: lastBuild, frame: await hub.size, startedAt: startedAt, restarts: restarts)
+    }
+
+    public func start() {
+        guard setup == nil else { return }
+        setup = Task { await prepare() }
+    }
+
+    public func eventsSince(_ seq: Int) -> (replay: [SessionEvent], live: AsyncStream<SessionEvent>, id: UUID) {
+        let (stream, continuation) = AsyncStream<SessionEvent>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let sink = UUID()
+        eventSinks[sink] = continuation
+        return (events.filter { $0.seq > seq }, stream, sink)
+    }
+
+    public func dropSink(_ sink: UUID) {
+        eventSinks[sink]?.finish()
+        eventSinks[sink] = nil
+    }
+
+    private func emit(_ kind: String, _ message: String? = nil, build: BuildReport? = nil) {
+        let event = SessionEvent(
+            seq: (events.last?.seq ?? 0) + 1, at: Date(), kind: kind, message: message, state: state, build: build)
+        events.append(event)
+        if events.count > 300 { events.removeFirst(events.count - 300) }
+        for sink in eventSinks.values { sink.yield(event) }
+    }
+
+    private func transition(_ next: SessionState, _ step: String?) {
+        state = next
+        self.step = step
+        emit("state", step)
+    }
+
+    private func prepare() async {
+        do {
+            let resolved = try context.builder.resolve(request.project)
+            project = resolved
+            transition(.preparing, "Finding your app")
+            let schemes = try await context.builder.schemes(resolved)
+            guard let chosen = request.project.scheme.flatMap({ schemes.contains($0) ? $0 : nil }) ?? schemes.first else {
+                throw BuildError.noScheme(resolved.name)
+            }
+            scheme = chosen
+            let runtime = try await chooseRuntime()
+            device.runtime = runtime
+            transition(.preparing, "Getting a simulator ready")
+            let udid = try await context.simulator.create(name: device.name, deviceType: request.deviceType, runtime: runtime)
+            device.udid = udid
+            try await context.simulator.boot(udid)
+            if let appearance = request.appearance { try? await context.simulator.setAppearance(udid, appearance) }
+            if let size = request.contentSize { try? await context.simulator.setContentSize(udid, size) }
+            try startStream()
+            try Task.checkCancellation()
+            await firstBuild()
+            if request.watch { startWatching() }
+        } catch is CancellationError {
+            return
+        } catch {
+            transition(.failed, Self.words(for: error))
+        }
+    }
+
+    private func chooseRuntime() async throws -> String {
+        let runtimes = try await context.simulator.runtimes().filter { $0.usable }
+        if let wanted = request.runtime, runtimes.contains(where: { $0.identifier == wanted }) { return wanted }
+        let capable = runtimes.filter { runtime in
+            (runtime.supportedDeviceTypes ?? []).contains { $0.identifier == request.deviceType }
+        }
+        guard let best = capable.max(by: { Self.newer($1.version, than: $0.version) }) else {
+            throw SimctlError.failed("This Mac has no runtime for \(request.deviceType)")
+        }
+        return best.identifier
+    }
+
+    static func newer(_ left: String, than right: String) -> Bool {
+        let a = left.split(separator: ".").map { Int($0) ?? 0 }
+        let b = right.split(separator: ".").map { Int($0) ?? 0 }
+        for index in 0..<max(a.count, b.count) {
+            let x = index < a.count ? a[index] : 0
+            let y = index < b.count ? b[index] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    private func startStream() throws {
+        guard let tool = context.tool.locate() else {
+            throw SimctlError.failed("The screen streamer is not installed on this Mac")
+        }
+        let stream = SimVideoStream(
+            tool: tool, set: context.deviceSet, udid: device.udid, scale: context.streamScale,
+            quality: context.streamQuality, hub: hub)
+        try stream.start { [weak self] status in
+            guard let self else { return }
+            Task { await self.streamEnded(status) }
+        }
+        self.stream = stream
+    }
+
+    private func streamEnded(_ status: Int32) async {
+        guard !stopping, state != .stopped else { return }
+        let now = Date()
+        streamRestarts = streamRestarts.filter { now.timeIntervalSince($0) < 120 } + [now]
+        guard streamRestarts.count <= 5 else {
+            emit("stream.lost", "The picture stopped and would not come back")
+            return
+        }
+        emit("stream.restart", "The picture stopped (exit \(status)); bringing it back")
+        try? await Task.sleep(for: .milliseconds(600))
+        guard !stopping else { return }
+        try? startStream()
+    }
+
+    private func firstBuild() async {
+        guard let project, let scheme else { return }
+        transition(.building, "Building your app")
+        let outcome = await context.builder.build(project, scheme: scheme, trigger: "first", path: .first) { [weak self] stage in
+            guard let self else { return }
+            Task { await self.noteStage(stage) }
+        }
+        lastBuild = outcome.report
+        guard outcome.report.ok, let product = outcome.product else {
+            emit("build.failed", Self.headline(outcome.report), build: outcome.report)
+            transition(.failed, Self.headline(outcome.report))
+            return
+        }
+        self.product = product
+        await deliver(product, report: outcome.report)
+    }
+
+    private func noteStage(_ stage: String) {
+        guard building || state == .building else { return }
+        if step != stage { step = stage }
+    }
+
+    private func deliver(_ product: BuildProduct, report: BuildReport) async {
+        do {
+            transition(state == .live ? .live : .installing, "Installing")
+            try await context.simulator.install(device.udid, app: product.appPath)
+            transition(state == .live ? .live : .launching, "Opening your app")
+            launchedPID = try await context.simulator.launch(
+                device.udid, bundleID: product.bundleID, arguments: request.launchArguments,
+                environment: request.environment)
+            app = AppInfo(name: product.name, bundleID: product.bundleID)
+            transition(.live, nil)
+            emit("build.done", "Shown in \(String(format: "%.1f", report.seconds)) s", build: report)
+            startMonitoring()
+        } catch {
+            transition(.failed, Self.words(for: error))
+        }
+    }
+
+    public func rebuild(trigger: String) async {
+        if building {
+            rebuildPending = true
+            return
+        }
+        guard let project, let scheme, state == .live || state == .failed else { return }
+        building = true
+        defer { building = false }
+        repeat {
+            rebuildPending = false
+            step = "Updating"
+            emit("build.start", trigger)
+            let started = ContinuousClock.now
+            let outcome = await context.builder.build(
+                project, scheme: scheme, trigger: trigger, path: .rebuilt, reusing: self.product
+            ) { [weak self] stage in
+                guard let self else { return }
+                Task { await self.noteStage(stage) }
+            }
+            lastBuild = outcome.report
+            if outcome.report.ok, let product = outcome.product {
+                self.product = product
+                monitor?.cancel()
+                var report = outcome.report
+                await deliver(product, report: report)
+                let total = ContinuousClock.now - started
+                report.seconds = Double(total.components.seconds) + Double(total.components.attoseconds) / 1e18
+                lastBuild = report
+            } else {
+                step = nil
+                emit("build.failed", Self.headline(outcome.report), build: outcome.report)
+            }
+        } while rebuildPending
+    }
+
+    public func relaunch(arguments: [String]?) async {
+        guard let product, state == .live else { return }
+        if let arguments { request.launchArguments = arguments }
+        monitor?.cancel()
+        do {
+            launchedPID = try await context.simulator.launch(
+                device.udid, bundleID: product.bundleID, arguments: request.launchArguments,
+                environment: request.environment)
+            emit("app.relaunch", request.launchArguments.joined(separator: " "))
+            startMonitoring()
+        } catch {
+            emit("app.relaunch.failed", Self.words(for: error))
+        }
+    }
+
+    public func setAppearance(_ appearance: String) async {
+        request.appearance = appearance
+        try? await context.simulator.setAppearance(device.udid, appearance)
+        emit("appearance", appearance)
+    }
+
+    public func setContentSize(_ size: String) async {
+        request.contentSize = size
+        try? await context.simulator.setContentSize(device.udid, size)
+        emit("contentSize", size)
+    }
+
+    private func startWatching() {
+        guard let project else { return }
+        watcher?.cancel()
+        let watcher = TreeWatcher(root: project.directory)
+        self.watcher = Task { [weak self] in
+            for await _ in watcher.changes() {
+                guard let self else { return }
+                await self.rebuild(trigger: "edit")
+            }
+        }
+    }
+
+    private func startMonitoring() {
+        monitor?.cancel()
+        guard let pid = launchedPID else { return }
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1500))
+                if Task.isCancelled { return }
+                if kill(pid, 0) != 0 && errno == ESRCH {
+                    await self?.appExited(pid)
+                    return
+                }
+            }
+        }
+    }
+
+    private func appExited(_ pid: Int32) async {
+        guard !stopping, launchedPID == pid, let product else { return }
+        let now = Date()
+        appRestarts = appRestarts.filter { now.timeIntervalSince($0) < 120 } + [now]
+        emit("app.crashed", "The app closed on its own")
+        guard appRestarts.count <= 3 else {
+            step = "The app keeps closing"
+            emit("app.loop", "It closed three times in two minutes; leaving it be")
+            return
+        }
+        restarts += 1
+        let started = ContinuousClock.now
+        do {
+            launchedPID = try await context.simulator.launch(
+                device.udid, bundleID: product.bundleID, arguments: request.launchArguments,
+                environment: request.environment)
+            let took = ContinuousClock.now - started
+            let seconds = Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
+            emit("app.recovered", "Opened it again on the same screen in \(String(format: "%.1f", seconds)) s")
+            startMonitoring()
+        } catch {
+            emit("app.relaunch.failed", Self.words(for: error))
+        }
+    }
+
+    public func stop() async {
+        guard !stopping else { return }
+        stopping = true
+        setup?.cancel()
+        watcher?.cancel()
+        monitor?.cancel()
+        if let stream { await stream.stop() }
+        if let product, !device.udid.isEmpty { try? await context.simulator.terminate(device.udid, bundleID: product.bundleID) }
+        if !device.udid.isEmpty {
+            try? await context.simulator.shutdown(device.udid)
+            try? await context.simulator.delete(device.udid)
+        }
+        await hub.finish()
+        state = .stopped
+        step = nil
+        emit("state", "Stopped")
+        for sink in eventSinks.values { sink.finish() }
+        eventSinks.removeAll()
+    }
+
+    static func headline(_ report: BuildReport) -> String {
+        guard let first = report.issues.first(where: { $0.severity == .error }) else { return "The build did not finish" }
+        guard let file = first.file else { return first.message }
+        let name = (file as NSString).lastPathComponent
+        return "\(name)\(first.line.map { " line \($0)" } ?? ""): \(first.message)"
+    }
+
+    static func words(for error: Error) -> String {
+        switch error {
+        case SimctlError.failed(let message): return message
+        case SimctlError.unreadable(let message): return "The simulator answered something unexpected: \(message)"
+        case BuildError.noProject(let path): return "No app found in \(path)"
+        case BuildError.noScheme(let name): return "\(name) has nothing to run"
+        case BuildError.generator(let message): return "The project could not be generated: \(message)"
+        case BuildError.unreadable(let message): return "Xcode answered something unexpected: \(message)"
+        case ProcessFailure.timedOut(let tool): return "\((tool as NSString).lastPathComponent) took too long"
+        default: return "\(error)"
+        }
+    }
+}

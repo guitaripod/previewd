@@ -1,0 +1,1 @@
+{"screens":[{"id":"notes","title":"Notes","launchArguments":["--screen","notes"]},{"id":"settings","title":"Settings","launchArguments":["--screen","settings"]}]}
