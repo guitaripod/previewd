@@ -11,10 +11,11 @@ public struct Doctor: Sendable {
     public var hotReload: HotReloadTools?
     public var injection: InjectionServer?
     public var inspector: InspectorTools?
+    public var minimumFreeGigabytes: Double
 
     public init(
         simulator: any SimulatorControl, tool: SimVideoTool, home: String, hotReload: HotReloadTools? = nil,
-        injection: InjectionServer? = nil, inspector: InspectorTools? = nil
+        injection: InjectionServer? = nil, inspector: InspectorTools? = nil, minimumFreeGigabytes: Double = 8
     ) {
         self.simulator = simulator
         self.tool = tool
@@ -22,6 +23,7 @@ public struct Doctor: Sendable {
         self.hotReload = hotReload
         self.injection = injection
         self.inspector = inspector
+        self.minimumFreeGigabytes = minimumFreeGigabytes
     }
 
     public func run() async -> [DoctorCheck] {
@@ -144,12 +146,12 @@ public struct Doctor: Sendable {
         let attributes = try? FileManager.default.attributesOfFileSystem(forPath: home)
         let free = (attributes?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
         let gigabytes = Double(free) / 1_000_000_000
-        if gigabytes >= 8 {
+        if gigabytes >= minimumFreeGigabytes {
             return DoctorCheck(id: "disk", title: title, state: .ok, detail: String(format: "%.0f GB free", gigabytes))
         }
         return DoctorCheck(
             id: "disk", title: title, state: .needsYou,
-            detail: String(format: "Only %.0f GB free. Builds need about 8 GB.", gigabytes))
+            detail: String(format: "Only %.0f GB free. Builds need about %.0f GB.", gigabytes, minimumFreeGigabytes))
     }
 }
 

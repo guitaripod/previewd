@@ -119,7 +119,8 @@ default:
     if cleared > 0 { print("cleared \(cleared) simulator(s) left by an earlier run") }
     let doctor = Doctor(
         simulator: context.simulator, tool: context.tool, home: options.home, hotReload: hotReload?.tools,
-        injection: hotReload?.server, inspector: inspector.tools)
+        injection: hotReload?.server, inspector: inspector.tools,
+        minimumFreeGigabytes: ProcessInfo.processInfo.environment["PREVIEWD_MIN_FREE_GB"].flatMap(Double.init) ?? 8)
     let fixes = FixCenter(tool: context.tool, hotReload: hotReload?.tools, inspector: inspector.tools)
     let available: (@Sendable () -> Bool)? = hotReload.map { kit in { @Sendable in kit.isAvailable } }
     let facts = HostReader(simulator: context.simulator, tool: context.tool, hotReload: available)

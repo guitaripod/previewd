@@ -131,3 +131,21 @@ private final class FakeAgent: @unchecked Sendable {
         #expect(check.optional == true)
     }
 }
+
+@Suite struct DiskGateTests {
+    private func doctor(minimum: Double) -> Doctor {
+        let home = NSTemporaryDirectory()
+        return Doctor(
+            simulator: Simctl(set: home + "set"), tool: SimVideoTool(home: home), home: home, minimumFreeGigabytes: minimum)
+    }
+
+    @Test func aDiskThatCannotSpareTheBuildIsRefusedAndSaysHowMuchIsNeeded() {
+        let check = doctor(minimum: 1_000_000).disk()
+        #expect(check.state == .needsYou)
+        #expect(check.detail?.contains("Builds need about 1000000 GB") == true)
+    }
+
+    @Test func aMacThatKnowsItNeedsLessCanLowerTheGate() {
+        #expect(doctor(minimum: 0).disk().state == .ok)
+    }
+}

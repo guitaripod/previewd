@@ -45,6 +45,10 @@ When the doctor's optional "Instant updates" row is on, a saved change to a Swif
 
 The optional "Screen inspector" row builds a small library on this Mac with its own Xcode and loads it into the preview app only. It listens on `127.0.0.1` and answers one line of JSON per request; the daemon is the only caller. `previewd mcp` exposes the same facts to a coding agent as `preview_tree` and `preview_audit`, next to `preview_look`, `preview_rebuild` and `preview_status`.
 
+## Disk
+
+The doctor asks for 8 GB free before it calls a Mac ready: Xcode, the simulator and the build cache all write while a preview runs, and a full disk fails in ways that look like other problems (a simulator that cannot be deleted, a build that stops halfway). A Mac that knows it needs less can lower the number with `PREVIEWD_MIN_FREE_GB`.
+
 ## Safety
 
 - A request is let in if it carries the password, comes from this Mac itself, or comes from a device signed into the same Tailscale account as the Mac. `PREVIEWD_TAILNET_AUTH` changes that: `off`, or a list of logins and `tag:` names.
