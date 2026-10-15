@@ -3,17 +3,20 @@ import HTTPTypes
 import Hummingbird
 import NIOCore
 import PreviewWire
+import ServiceLifecycle
 
 /// What the daemon says about the machine it runs on, cached briefly: asking Xcode and the
 /// simulator costs a process each, and a client polls.
 public actor HostReader {
     private let simulator: any SimulatorControl
     private let tool: SimVideoTool
+    private let hotReload: (@Sendable () -> Bool)?
     private var cached: (at: Date, status: PreviewStatus)?
 
-    public init(simulator: any SimulatorControl, tool: SimVideoTool) {
+    public init(simulator: any SimulatorControl, tool: SimVideoTool, hotReload: (@Sendable () -> Bool)? = nil) {
         self.simulator = simulator
         self.tool = tool
+        self.hotReload = hotReload
     }
 
     /// The host's facts as seen by one request: what is cached is the machine, and how this caller
@@ -51,7 +54,8 @@ public actor HostReader {
             xcode: xcode, runtimes: runtimes,
             streaming: StreamingFacts(
                 encodings: ["mjpeg"], maximumFramesPerSecond: 60, touch: false,
-                tool: tool.locate() == nil ? nil : "sim-video \(SimVideoRelease.version)"))
+                tool: tool.locate() == nil ? nil : "sim-video \(SimVideoRelease.version)",
+                hotReload: hotReload?() ?? false))
         cached = (Date(), status)
         return status
     }
@@ -84,7 +88,7 @@ private enum StreamItem: Sendable {
 public enum PreviewServer {
     public static func router(
         registry: SessionRegistry, doctor: Doctor, fixes: FixCenter, facts: HostReader, password: String?,
-        gate: TailnetGate? = nil
+        gate: TailnetGate? = nil, inspector: PreviewInspector? = nil, pictures: PictureDecoder = .platform
     ) -> Router<PreviewRequestContext> {
         let router = Router(context: PreviewRequestContext.self)
         router.add(middleware: AccessMiddleware(password: password, gate: gate))
@@ -142,6 +146,43 @@ public enum PreviewServer {
             }
             Task { await session.rebuild(trigger: "asked") }
             return Response(status: .accepted)
+        }
+
+        router.post("sessions/:id/inspect/:operation") { request, context in
+            let id = context.parameters.get("id") ?? ""
+            guard await registry.session(id) != nil else { return notFound("no such session") }
+            guard let inspector else { return notFound("this host has no inspector") }
+            let operation = context.parameters.get("operation") ?? ""
+            guard ["hello", "tree", "hit", "audit", "ping"].contains(operation) else {
+                return notFound("no inspection called \(operation)")
+            }
+            let buffer = try await request.body.collect(upTo: 100_000)
+            let arguments =
+                (try? JSONSerialization.jsonObject(with: Data(buffer.readableBytesView)) as? [String: Any]) ?? [:]
+            func answered(_ answer: Data) -> Response {
+                var out = ByteBuffer()
+                out.writeBytes(answer)
+                var headers = HTTPFields()
+                headers[.contentType] = "application/json"
+                headers[.cacheControl] = "no-store"
+                return Response(status: .ok, headers: headers, body: .init(byteBuffer: out))
+            }
+            do {
+                return answered(try await inspector.call(session: id, operation: operation, arguments: arguments))
+            } catch InspectorError.notRunning {
+                if await inspector.shouldReopen(session: id), let session = await registry.session(id) {
+                    await session.relaunch(arguments: nil)
+                    for _ in 0..<16 {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if let answer = try? await inspector.call(session: id, operation: operation, arguments: arguments) {
+                            return answered(answer)
+                        }
+                    }
+                }
+                return notFound("the inspector is not running in this app")
+            } catch {
+                return jsonResponse(["error": "\(error)"], status: .badGateway)
+            }
         }
 
         router.post("sessions/:id/launch") { request, context in
@@ -214,15 +255,19 @@ public enum PreviewServer {
                     buffer.writeBytes(FrameCodec.encode(.event(hello)))
                     try await writer.write(buffer)
                 }
-                for await item in merged.stream {
-                    var buffer = ByteBuffer()
-                    switch item {
-                    case .frame(let frame):
-                        buffer.writeBytes(FrameCodec.encode(.frame(microseconds: frame.microseconds, jpeg: frame.jpeg)))
-                    case .beat:
-                        buffer.writeBytes(FrameCodec.encode(.heartbeat))
+                try await withGracefulShutdownHandler {
+                    for await item in merged.stream {
+                        var buffer = ByteBuffer()
+                        switch item {
+                        case .frame(let frame):
+                            buffer.writeBytes(FrameCodec.encode(.frame(microseconds: frame.microseconds, jpeg: frame.jpeg)))
+                        case .beat:
+                            buffer.writeBytes(FrameCodec.encode(.heartbeat))
+                        }
+                        try await writer.write(buffer)
                     }
-                    try await writer.write(buffer)
+                } onGracefulShutdown: {
+                    merged.continuation.finish()
                 }
                 try await writer.finish(nil)
             }
@@ -249,7 +294,11 @@ public enum PreviewServer {
                     try await writer.write(buffer)
                 }
                 for event in replay { try await write(event) }
-                for await event in live { try await write(event) }
+                try await withGracefulShutdownHandler {
+                    for await event in live { try await write(event) }
+                } onGracefulShutdown: {
+                    Task { await session.dropSink(sink) }
+                }
                 try await writer.finish(nil)
             }
             var headers = HTTPFields()
@@ -257,6 +306,8 @@ public enum PreviewServer {
             headers[.cacheControl] = "no-cache"
             return Response(status: .ok, headers: headers, body: body)
         }
+
+        PreviewViewRoutes.install(on: router, registry: registry, decoder: pictures)
 
         return router
     }

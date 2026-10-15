@@ -11,6 +11,7 @@ struct Options {
     var url = ProcessInfo.processInfo.environment["PREVIEWD_URL"] ?? "http://127.0.0.1:4300"
     var project: String?
     var password: String? = ProcessInfo.processInfo.environment["PREVIEWD_PASSWORD"]
+    var hotReload = true
 
     static var defaultHome: String {
         #if os(macOS)
@@ -37,6 +38,7 @@ func parse(_ arguments: [String]) -> (command: String, options: Options) {
         case "--project": if let next { options.project = next; index += 1 }
         case "--home": if let next { options.home = next; index += 1 }
         case "--password": if let next { options.password = next; index += 1 }
+        case "--no-hot-reload": options.hotReload = false
         default: if !argument.hasPrefix("--") { command = argument }
         }
         index += 1
@@ -44,12 +46,14 @@ func parse(_ arguments: [String]) -> (command: String, options: Options) {
     return (command, options)
 }
 
-func makeContext(_ options: Options) -> SessionContext {
+func makeContext(_ options: Options, inspector: PreviewInspector? = nil, hotReload: HotReloadKit? = nil) -> SessionContext {
     let set = options.home + "/devices"
     let simulator = Simctl(set: set)
     return SessionContext(
         simulator: simulator, builder: XcodeBuilder(cache: options.home + "/derived"),
-        tool: SimVideoTool(home: options.home), deviceSet: set)
+        tool: SimVideoTool(home: options.home), deviceSet: set,
+        contributors: (inspector.map { [$0] } ?? []) + (hotReload.map { [$0.contributor] } ?? []),
+        buildSettings: hotReload == nil ? [] : HotReloadBuild.settings, fastPath: hotReload?.strategy)
 }
 
 /// Where to bind. `--listen` wins over `--host`: `loopback` is this Mac only, `tailnet` is the
@@ -75,7 +79,9 @@ case "version":
     print("previewd \(PreviewDaemonInfo.version)")
 case "doctor":
     let context = makeContext(options)
-    let doctor = Doctor(simulator: context.simulator, tool: context.tool, home: options.home)
+    let doctor = Doctor(
+        simulator: context.simulator, tool: context.tool, home: options.home,
+        hotReload: options.hotReload ? HotReloadTools(home: options.home) : nil)
     for check in await doctor.run() {
         print("\(check.state.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0)) \(check.title)\(check.detail.map { " — \($0)" } ?? "")")
     }
@@ -102,16 +108,24 @@ default:
         exit(2)
     }
     let gate = policy != .off && cli != nil ? TailnetGate(policy: policy, cli: cli) : nil
-    let context = makeContext(options)
+    let inspector = PreviewInspector(home: options.home)
+    let hotReload =
+        options.hotReload
+        ? await HotReloadKit.start(home: options.home, builder: XcodeBuilder(cache: options.home + "/derived")) { print($0) }
+        : nil
+    let context = makeContext(options, inspector: inspector, hotReload: hotReload)
     let registry = SessionRegistry(context: context)
     let cleared = await registry.clearOrphans()
     if cleared > 0 { print("cleared \(cleared) simulator(s) left by an earlier run") }
-    let doctor = Doctor(simulator: context.simulator, tool: context.tool, home: options.home)
-    let fixes = FixCenter(tool: context.tool)
-    let facts = HostReader(simulator: context.simulator, tool: context.tool)
+    let doctor = Doctor(
+        simulator: context.simulator, tool: context.tool, home: options.home, hotReload: hotReload?.tools,
+        injection: hotReload?.server, inspector: inspector.tools)
+    let fixes = FixCenter(tool: context.tool, hotReload: hotReload?.tools, inspector: inspector.tools)
+    let available: (@Sendable () -> Bool)? = hotReload.map { kit in { @Sendable in kit.isAvailable } }
+    let facts = HostReader(simulator: context.simulator, tool: context.tool, hotReload: available)
     let router = PreviewServer.router(
         registry: registry, doctor: doctor, fixes: fixes, facts: facts, password: options.password,
-        gate: gate)
+        gate: gate, inspector: inspector)
     let app = Application(
         router: router,
         configuration: .init(address: .hostname(host, port: options.port), serverName: "previewd"))
@@ -133,5 +147,7 @@ default:
         print("previewd stopped: \(error)")
     }
     reaper?.cancel()
-    await registry.shutdown()
+    let finished = await BoundedWait.run(timeout: .seconds(12)) { await registry.shutdown() }
+    if !finished { print("previewd gave up waiting for its simulators to close; the next start clears them") }
+    hotReload?.stop()
 }

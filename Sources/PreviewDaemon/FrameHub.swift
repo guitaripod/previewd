@@ -16,20 +16,50 @@ public actor FrameHub {
     private var next = 1
     private var subscribers: [UUID: AsyncStream<PreviewFrame>.Continuation] = [:]
     public private(set) var lastWatched: Date
+    private let ringSeconds: Double
+    private let ringByteCap: Int
+    private var ring: [(frame: PreviewFrame, arrived: ContinuousClock.Instant)] = []
+    private var ringBytes = 0
 
-    public init(created: Date = Date()) {
+    public init(created: Date = Date(), ringSeconds: Double = 10, ringByteCap: Int = 12_000_000) {
         lastWatched = created
+        self.ringSeconds = ringSeconds
+        self.ringByteCap = ringByteCap
     }
 
-    public func publish(_ jpeg: Data, microseconds: UInt64) {
+    public func publish(_ jpeg: Data, microseconds: UInt64, at arrived: ContinuousClock.Instant = .now) {
         let frame = PreviewFrame(sequence: next, microseconds: microseconds, jpeg: jpeg)
         next += 1
         latest = frame
+        remember(frame, arrived: arrived)
         if size == nil || frame.sequence % 120 == 0, let dimensions = JPEGInfo.dimensions(of: jpeg) {
             size = FrameInfo(width: dimensions.width, height: dimensions.height)
         }
         for continuation in subscribers.values { continuation.yield(frame) }
     }
+
+    /// Keeps the newest pictures for a replay. Age is arrival here rather than the picture's own
+    /// timestamp, which restarts from zero whenever the streamer is brought back. The newest picture
+    /// is never dropped, however large, so a replay is never empty while anything has been drawn.
+    private func remember(_ frame: PreviewFrame, arrived: ContinuousClock.Instant) {
+        ring.append((frame, arrived))
+        ringBytes += frame.jpeg.count
+        let oldest = arrived - .milliseconds(Int(ringSeconds * 1000))
+        var drop = 0
+        while drop < ring.count - 1, ring[drop].arrived < oldest || ringBytes > ringByteCap {
+            ringBytes -= ring[drop].frame.jpeg.count
+            drop += 1
+        }
+        if drop > 0 { ring.removeFirst(drop) }
+    }
+
+    /// The pictures drawn in the last `seconds`, oldest first, up to what the ring still holds.
+    public func recent(seconds: Double, now: ContinuousClock.Instant = .now) -> [PreviewFrame] {
+        let from = now - .milliseconds(Int(max(0, seconds) * 1000))
+        return ring.filter { $0.arrived >= from }.map(\.frame)
+    }
+
+    public var ringSize: (frames: Int, bytes: Int) { (ring.count, ringBytes) }
 
     public func subscribe(now: Date = Date()) -> (id: UUID, frames: AsyncStream<PreviewFrame>) {
         lastWatched = now

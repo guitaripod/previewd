@@ -8,11 +8,20 @@ public struct Doctor: Sendable {
     public var simulator: any SimulatorControl
     public var tool: SimVideoTool
     public var home: String
+    public var hotReload: HotReloadTools?
+    public var injection: InjectionServer?
+    public var inspector: InspectorTools?
 
-    public init(simulator: any SimulatorControl, tool: SimVideoTool, home: String) {
+    public init(
+        simulator: any SimulatorControl, tool: SimVideoTool, home: String, hotReload: HotReloadTools? = nil,
+        injection: InjectionServer? = nil, inspector: InspectorTools? = nil
+    ) {
         self.simulator = simulator
         self.tool = tool
         self.home = home
+        self.hotReload = hotReload
+        self.injection = injection
+        self.inspector = inspector
     }
 
     public func run() async -> [DoctorCheck] {
@@ -30,6 +39,8 @@ public struct Doctor: Sendable {
                 DoctorCheck(id: "runtime", title: "An iPhone to run it on", state: .working, detail: "Checked after Xcode"))
         }
         checks.append(await streamer())
+        if let hotReload { checks.append(instantUpdates(hotReload)) }
+        if let inspector { checks.append(screenInspector(inspector)) }
         checks.append(disk())
         return checks
     }
@@ -97,17 +108,48 @@ public struct Doctor: Sendable {
             fix: "installStreamer")
     }
 
+    /// Instant updates are an extra: without them every edit is a full build, which is slower and
+    /// just as right, so this row is marked optional and never decides whether the Mac is ready.
+    func instantUpdates(_ tools: HotReloadTools) -> DoctorCheck {
+        let title = "Instant updates"
+        guard tools.isInstalled else {
+            return DoctorCheck(
+                id: "hotReload", title: title, state: .fixable,
+                detail: "Edits to Swift code appear in the running app in under a second. A small library will be fetched once.",
+                fix: "installHotReload", optional: true)
+        }
+        if let injection, case .unavailable(let reason) = injection.state {
+            return DoctorCheck(
+                id: "hotReload", title: title, state: .ok, detail: "Unavailable for now: \(reason)", optional: true)
+        }
+        return DoctorCheck(
+            id: "hotReload", title: title, state: .ok, detail: "InjectionNext \(HotReloadRelease.version)", optional: true)
+    }
+
+    /// The inspector is an extra too: without it the picture is still live, only pointing at a
+    /// view and the quality checks are unavailable, so it never decides whether the Mac is ready.
+    func screenInspector(_ tools: InspectorTools) -> DoctorCheck {
+        let title = "Screen inspector"
+        guard tools.locate() != nil else {
+            return DoctorCheck(
+                id: "inspector", title: title, state: .fixable,
+                detail: "Lets you point at anything on the screen and check it for readability. It is built once on this Mac.",
+                fix: "installInspector", optional: true)
+        }
+        return DoctorCheck(id: "inspector", title: title, state: .ok, detail: "Ready", optional: true)
+    }
+
     func disk() -> DoctorCheck {
         let title = "Room to build"
         let attributes = try? FileManager.default.attributesOfFileSystem(forPath: home)
         let free = (attributes?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
         let gigabytes = Double(free) / 1_000_000_000
-        if gigabytes >= 15 {
+        if gigabytes >= 8 {
             return DoctorCheck(id: "disk", title: title, state: .ok, detail: String(format: "%.0f GB free", gigabytes))
         }
         return DoctorCheck(
             id: "disk", title: title, state: .needsYou,
-            detail: String(format: "Only %.0f GB free. Builds need about 15 GB.", gigabytes))
+            detail: String(format: "Only %.0f GB free. Builds need about 8 GB.", gigabytes))
     }
 }
 
@@ -116,9 +158,13 @@ public struct Doctor: Sendable {
 public actor FixCenter {
     private var jobs: [String: FixJob] = [:]
     private let tool: SimVideoTool
+    private let hotReload: HotReloadTools?
+    private let inspector: InspectorTools?
 
-    public init(tool: SimVideoTool) {
+    public init(tool: SimVideoTool, hotReload: HotReloadTools? = nil, inspector: InspectorTools? = nil) {
         self.tool = tool
+        self.hotReload = hotReload
+        self.inspector = inspector
     }
 
     public func job(_ id: String) -> FixJob? { jobs[id] }
@@ -132,6 +178,32 @@ public actor FixCenter {
             Task {
                 do {
                     try await tool.install { fraction, message in
+                        Task { await self.update(id, message: message, fraction: fraction) }
+                    }
+                    self.finish(id, error: nil)
+                } catch {
+                    self.finish(id, error: "\(error)")
+                }
+            }
+        case "installHotReload":
+            guard let hotReload else { return nil }
+            jobs[id] = FixJob(id: id, check: "hotReload", state: .running, message: "Starting")
+            Task {
+                do {
+                    try await hotReload.install { fraction, message in
+                        Task { await self.update(id, message: message, fraction: fraction) }
+                    }
+                    self.finish(id, error: nil)
+                } catch {
+                    self.finish(id, error: "\(error)")
+                }
+            }
+        case "installInspector":
+            guard let inspector else { return nil }
+            jobs[id] = FixJob(id: id, check: "inspector", state: .running, message: "Starting")
+            Task {
+                do {
+                    try await inspector.install { fraction, message in
                         Task { await self.update(id, message: message, fraction: fraction) }
                     }
                     self.finish(id, error: nil)

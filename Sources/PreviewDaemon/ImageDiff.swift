@@ -1,4 +1,5 @@
 import Foundation
+import PreviewWire
 
 /// A picture as plain bytes, four to the pixel, so comparing two of them needs no graphics
 /// framework and can be tested on any machine.
@@ -25,38 +26,6 @@ public struct PixelBuffer: Sendable, Equatable {
             }
         }
         self.init(width: width, height: height, bytes: bytes)
-    }
-}
-
-public struct DiffRegion: Codable, Sendable, Equatable {
-    public var x: Int
-    public var y: Int
-    public var width: Int
-    public var height: Int
-    public var changed: Double
-
-    public init(x: Int, y: Int, width: Int, height: Int, changed: Double) {
-        self.x = x
-        self.y = y
-        self.width = width
-        self.height = height
-        self.changed = changed
-    }
-}
-
-public struct DiffReport: Codable, Sendable, Equatable {
-    public var width: Int
-    public var height: Int
-    public var changed: Double
-    public var regions: [DiffRegion]
-    public var sameSize: Bool
-
-    public init(width: Int, height: Int, changed: Double, regions: [DiffRegion], sameSize: Bool) {
-        self.width = width
-        self.height = height
-        self.changed = changed
-        self.regions = regions
-        self.sameSize = sameSize
     }
 }
 

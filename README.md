@@ -31,6 +31,19 @@ That builds previewd, copies it to `~/Library/Application Support/previewd/bin`,
 | `GET /sessions/:id/frame.jpg` | The latest picture |
 | `GET /sessions/:id/frames` | The live stream of pictures |
 | `GET /sessions/:id/events` | Progress and build events as server-sent events |
+| `GET /sessions/:id/replay?seconds=N` | The last N seconds of pictures (ten kept), as the same records as `/frames`, then the connection closes |
+| `GET /sessions/:id/history`, `GET /sessions/:id/history/:n/picture.jpg` | Pictures kept when the app first showed and when each build landed (40 at most), and one of them |
+| `GET /sessions/:id/diff?a=ID&b=ID\|live` | Where two kept pictures differ, as rectangles (macOS only; 501 elsewhere) |
+| `POST /sessions/:id/variants`, `GET /variants/:job`, `GET /variants/:job/:n.jpg` | Show the screen in several appearances, text sizes or launch arguments (16 at most, one run per session) and fetch each picture, counting from 0 |
+| `POST /sessions/:id/inspect/:operation` | Ask the running app about its own screen: `hello`, `tree`, `hit` (what is at a point) and `audit` (contrast, tap target size, truncated text, missing VoiceOver labels). Needs the inspector, which the doctor offers as an optional fix |
+
+## Instant updates
+
+When the doctor's optional "Instant updates" row is on, a saved change to a Swift file reaches the running app without a rebuild: previewd compiles and links the changed file from the build's own recorded compiler command, and a small library inside the app swaps the new code in (InjectionNext, pinned to a release and a checksum, run on this Mac only). A change it cannot carry safely — a new stored property, a changed layout of a class, a new file, a resource — is caught beforehand and takes the ordinary build, so a picture is never left running half the old code. Each build report names the road it took (`first`, `injected`, `rebuilt`, `scratch`).
+
+## The inspector
+
+The optional "Screen inspector" row builds a small library on this Mac with its own Xcode and loads it into the preview app only. It listens on `127.0.0.1` and answers one line of JSON per request; the daemon is the only caller. `previewd mcp` exposes the same facts to a coding agent as `preview_tree` and `preview_audit`, next to `preview_look`, `preview_rebuild` and `preview_status`.
 
 ## Safety
 

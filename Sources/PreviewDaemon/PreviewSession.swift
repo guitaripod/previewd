@@ -327,6 +327,14 @@ public actor PreviewSession {
         emit("contentSize", size)
     }
 
+    /// What a variant run reads first so it can put everything back: the two device settings, the
+    /// arguments the app was started with, and whether the app is up.
+    public func currentSettings() -> SessionSettings {
+        SessionSettings(
+            appearance: request.appearance, contentSize: request.contentSize,
+            launchArguments: request.launchArguments, live: state == .live)
+    }
+
     private func startWatching() {
         guard let project else { return }
         watcher?.cancel()

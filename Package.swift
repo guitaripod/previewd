@@ -22,6 +22,6 @@ let package = Package(
         ),
         .executableTarget(name: "previewd", dependencies: ["PreviewDaemon"]),
         .testTarget(name: "PreviewWireTests", dependencies: ["PreviewWire"]),
-        .testTarget(name: "PreviewDaemonTests", dependencies: ["PreviewDaemon"]),
+        .testTarget(name: "PreviewDaemonTests", dependencies: ["PreviewDaemon"], exclude: ["Fixtures"]),
     ]
 )

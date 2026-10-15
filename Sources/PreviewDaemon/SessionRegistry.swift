@@ -6,21 +6,42 @@ import PreviewWire
 /// to delete.
 public actor SessionRegistry {
     public let context: SessionContext
+    public nonisolated let variants: VariantCenter
     private var sessions: [String: PreviewSession] = [:]
+    private var histories: [String: SessionHistory] = [:]
+    private var recorders: [String: Task<Void, Never>] = [:]
 
-    public init(context: SessionContext) {
+    public init(context: SessionContext, variants: VariantCenter = VariantCenter()) {
         self.context = context
+        self.variants = variants
     }
 
     public func create(_ request: SessionRequest) -> PreviewSession {
         let id = Self.makeID()
         let session = PreviewSession(id: id, request: request, context: context)
         sessions[id] = session
+        startHistory(for: session)
         Task { await session.start() }
         return session
     }
 
     public func session(_ id: String) -> PreviewSession? { sessions[id] }
+
+    public func history(_ id: String) -> SessionHistory? { histories[id] }
+
+    /// A session's history is kept by a recorder that watches the session's own events, so the
+    /// session never knows it is being photographed.
+    private func startHistory(for session: PreviewSession) {
+        let history = SessionHistory()
+        histories[session.id] = history
+        let hub = session.hub
+        let recorder = HistoryRecorder(history: history, latest: { await hub.latest })
+        recorders[session.id] = Task {
+            let subscription = await session.eventsSince(0)
+            await recorder.run(events: subscription.live)
+            await session.dropSink(subscription.id)
+        }
+    }
 
     public func list() async -> [SessionInfo] {
         var infos: [SessionInfo] = []
@@ -30,6 +51,9 @@ public actor SessionRegistry {
 
     public func remove(_ id: String) async -> Bool {
         guard let session = sessions.removeValue(forKey: id) else { return false }
+        recorders.removeValue(forKey: id)?.cancel()
+        histories[id] = nil
+        await variants.cancel(session: id)
         await session.stop()
         return true
     }
