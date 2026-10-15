@@ -149,3 +149,20 @@ private final class FakeAgent: @unchecked Sendable {
         #expect(doctor(minimum: 0).disk().state == .ok)
     }
 }
+
+@Suite struct InspectorReopenTests {
+    @Test func aSessionIsReopenedOnceAndOnlyWhenTheLibraryExists() async throws {
+        let home = NSTemporaryDirectory() + "reopen-\(UUID().uuidString)"
+        let inspector = PreviewInspector(home: home)
+        #expect(await inspector.shouldReopen(session: "a") == false)
+        try FileManager.default.createDirectory(atPath: inspector.tools.directory, withIntermediateDirectories: true)
+        let library = inspector.tools.directory + "/libPreviewAgent.dylib"
+        FileManager.default.createFile(atPath: library, contents: Data("x".utf8), attributes: [.posixPermissions: 0o755])
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        #expect(await inspector.shouldReopen(session: "a"))
+        #expect(await inspector.shouldReopen(session: "a") == false)
+        #expect(await inspector.shouldReopen(session: "b"))
+        await inspector.release(session: "a")
+        #expect(await inspector.shouldReopen(session: "a"))
+    }
+}
