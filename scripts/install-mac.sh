@@ -146,6 +146,29 @@ health_host() {
   esac
 }
 
+FIREWALL="/usr/libexec/ApplicationFirewall/socketfilterfw"
+
+firewall_is_on() {
+  [ -x "$FIREWALL" ] && "$FIREWALL" --getglobalstate 2>/dev/null | grep -qi "enabled"
+}
+
+firewall_command() {
+  printf 'sudo %s --add "%s" && sudo %s --unblockapp "%s"' "$FIREWALL" "$BIN" "$FIREWALL" "$BIN"
+}
+
+allow_through_firewall() {
+  [ "$LISTEN" = "loopback" ] && return 0
+  firewall_is_on || return 0
+  if sudo -n true 2>/dev/null &&
+    sudo -n "$FIREWALL" --add "$BIN" >/dev/null 2>&1 &&
+    sudo -n "$FIREWALL" --unblockapp "$BIN" >/dev/null 2>&1; then
+    say "macOS firewall: previewd is allowed to accept incoming connections"
+    return 0
+  fi
+  say "macOS firewall: previewd cannot accept connections from other devices until it is allowed. Run this once, and again after each update (the firewall tracks the exact build):"
+  say "  $(firewall_command)"
+}
+
 service_target() { printf 'gui/%s/%s' "$(id -u)" "$LABEL"; }
 
 boot_out() {
@@ -201,6 +224,9 @@ report_running() {
 describe_install() {
   say "would build previewd in $REPO (swift build -c release)"
   say "would copy .build/release/previewd to $BIN"
+  if [ "$LISTEN" != "loopback" ] && firewall_is_on; then
+    say "would allow $BIN through the macOS firewall: $(firewall_command)"
+  fi
   say "would write $PLIST:"
   redacted_plist
   say "would run: launchctl bootout $(service_target) (errors ignored)"
@@ -225,6 +251,7 @@ uninstall() {
 install() {
   build_binary
   install_binary
+  allow_through_firewall
   write_plist
   load_service
   wait_until_answering

@@ -14,6 +14,8 @@ previewd runs on a Mac and shows you your iOS app running in a simulator from an
 
 That builds previewd, copies it to `~/Library/Application Support/previewd/bin`, and starts it as a launch agent that restarts if it stops. Options: `--port N` (default 4300), `--listen loopback|tailnet|ADDR` (default tailnet), `--password PW`, `--idle-minutes N`, `--dry-run` to see what it would do, and `--uninstall`. Logs go to `~/Library/Logs/previewd.log`.
 
+The macOS firewall counts each build of an ad hoc signed program as a new program, and silently drops connections to one it has not been told about (the connection opens, nothing ever answers). When the firewall is on and previewd listens beyond this Mac, the installer allows the new build itself if `sudo` needs no password, and otherwise prints the one command to run.
+
 ## The doctor
 
 `previewd doctor` checks what this Mac still needs (Xcode, a runtime, the streaming tool) and says what to do about each. The same report is at `GET /doctor`, and `POST /fixes/:id` runs the fixes it offers.
