@@ -13,12 +13,14 @@ public struct SessionContext: Sendable {
     public var contributors: [any LaunchContributor]
     public var buildSettings: [String]
     public var fastPath: (any ReloadStrategy)?
+    public var companions: CompanionHost?
 
     public init(
         simulator: any SimulatorControl, builder: XcodeBuilder, tool: SimVideoTool, deviceSet: String,
         streamScale: Double = 0.5, streamQuality: Double = 0.7, contributors: [any LaunchContributor] = [],
-        buildSettings: [String] = [], fastPath: (any ReloadStrategy)? = nil
+        buildSettings: [String] = [], fastPath: (any ReloadStrategy)? = nil, companions: CompanionHost? = nil
     ) {
+        self.companions = companions
         self.contributors = contributors
         self.buildSettings = buildSettings
         self.fastPath = fastPath
@@ -63,6 +65,7 @@ public actor PreviewSession {
     private var stopping = false
     private var appRestarts: [Date] = []
     private var launchedPID: Int32?
+    private var companion: Companion?
 
     public init(id: String, request: SessionRequest, context: SessionContext) {
         self.id = id
@@ -327,6 +330,17 @@ public actor PreviewSession {
         emit("contentSize", size)
     }
 
+    /// Operates the app the way a hand would. Positions arrive as fractions of the picture and
+    /// leave as points on the device's own screen.
+    public func touch(_ request: TouchRequest) async throws {
+        guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
+        guard let host = context.companions, let channel = companion ?? host.companion(session: id, udid: device.udid) else {
+            throw TouchError.unavailable("This Mac has no touch tool installed")
+        }
+        companion = channel
+        try await channel.perform(request)
+    }
+
     /// What a variant run reads first so it can put everything back: the two device settings, the
     /// arguments the app was started with, and whether the app is up.
     public func currentSettings() -> SessionSettings {
@@ -393,6 +407,7 @@ public actor PreviewSession {
         monitor?.cancel()
         await context.fastPath?.sessionEnded(id)
         if let stream { await stream.stop() }
+        if let companion { await companion.stop() }
         if let product, !device.udid.isEmpty { try? await context.simulator.terminate(device.udid, bundleID: product.bundleID) }
         if !device.udid.isEmpty {
             try? await context.simulator.shutdown(device.udid)

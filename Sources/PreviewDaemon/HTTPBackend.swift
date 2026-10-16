@@ -59,6 +59,10 @@ public struct HTTPPreviewBackend: PreviewBackend {
         _ = try await send(request("POST", "sessions/\(id)/rebuild"))
     }
 
+    public func touch(_ id: String, _ request: TouchRequest) async throws {
+        _ = try await send(self.request("POST", "sessions/\(id)/touch", body: try PreviewJSON.encoder.encode(request)))
+    }
+
     public func inspect(_ id: String, operation: String, arguments: [String: Any]) async throws -> Data {
         let body = try JSONSerialization.data(withJSONObject: arguments)
         return try await send(request("POST", "sessions/\(id)/inspect/\(operation)", body: body))

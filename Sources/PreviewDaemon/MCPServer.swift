@@ -9,6 +9,7 @@ public protocol PreviewBackend: Sendable {
     func latestFrame(_ id: String) async throws -> Data
     func rebuild(_ id: String) async throws
     func inspect(_ id: String, operation: String, arguments: [String: Any]) async throws -> Data
+    func touch(_ id: String, _ request: TouchRequest) async throws
 }
 
 public enum PreviewToolError: Error, Equatable {
@@ -27,12 +28,17 @@ public struct MCPServer: Sendable {
     private let project: String?
     private let version: String
     private let patience: Duration
+    private let settle: Duration
 
-    public init(backend: any PreviewBackend, project: String?, version: String, patience: Duration = .seconds(120)) {
+    public init(
+        backend: any PreviewBackend, project: String?, version: String, patience: Duration = .seconds(120),
+        settle: Duration = .milliseconds(700)
+    ) {
         self.backend = backend
         self.project = project
         self.version = version
         self.patience = patience
+        self.settle = settle
     }
 
     public func run(input: FileHandle = .standardInput, output: FileHandle = .standardOutput) async {
@@ -67,7 +73,7 @@ public struct MCPServer: Sendable {
                 "capabilities": ["tools": [String: Any]()],
                 "serverInfo": ["name": "previewd", "version": version],
                 "instructions":
-                    "Look at the app you are changing. Call preview_rebuild after an edit to wait for it to land and see it; call preview_look to see the current screen; preview_audit for readability and tap-size problems.",
+                    "Look at the app you are changing. Call preview_rebuild after an edit to wait for it to land and see it; call preview_look to see the current screen; preview_audit for readability and tap-size problems. To check a change that only shows after using the app, operate it with preview_tap, preview_swipe and preview_type, each of which returns the screen afterwards.",
             ])
         case "ping":
             return respond(id, result: [String: Any]())
@@ -112,10 +118,44 @@ public struct MCPServer: Sendable {
                 "Checks the running screen for hard-to-read text (contrast), controls smaller than 44 points, cut-off text and missing VoiceOver labels, with the measured values. Fix what it finds, then call preview_rebuild.",
             "inputSchema": schema([:]),
         ],
+        [
+            "name": "preview_tap",
+            "description":
+                "Taps the running app the way a finger would, then returns the screen as it is afterwards. Say what to tap either by its text (the title of a button, a label, a field's placeholder or its accessibility label, found with preview_tree's data) or by a position as fractions of the screenshot: x from the left edge and y from the top, both between 0 and 1. Tapping a text field raises the keyboard. Use it to reach screens that only show after a tap.",
+            "inputSchema": schema([
+                "text": ["type": "string", "description": "The visible text or accessibility label of what to tap, for example \"Save\""],
+                "x": ["type": "number", "description": "Across the screenshot, 0 is the left edge and 1 the right"],
+                "y": ["type": "number", "description": "Down the screenshot, 0 is the top edge and 1 the bottom"],
+            ]),
+        ],
+        [
+            "name": "preview_swipe",
+            "description":
+                "Drags a finger across the running app from one point to another and returns the screen afterwards. Positions are fractions of the screenshot, 0 to 1 from the top-left corner. To scroll a list down to see what is below, swipe upward (from y 0.7 to y 0.3); to go back, swipe from the left edge (x 0.02) to the right.",
+            "inputSchema": schema([
+                "x": ["type": "number", "description": "Where the finger starts, across the screenshot (0 to 1)"],
+                "y": ["type": "number", "description": "Where the finger starts, down the screenshot (0 to 1)"],
+                "toX": ["type": "number", "description": "Where the finger ends, across the screenshot (0 to 1)"],
+                "toY": ["type": "number", "description": "Where the finger ends, down the screenshot (0 to 1)"],
+                "seconds": ["type": "number", "description": "How long the drag takes (default 0.3); a slow drag does not fling"],
+            ], required: ["x", "y", "toX", "toY"]),
+        ],
+        [
+            "name": "preview_type",
+            "description":
+                "Types on the keyboard of the running app, into whatever text field has focus (tap the field first with preview_tap), and returns the screen afterwards. Only ASCII is supported. Use `key` instead of `text` to press return, delete, escape, tab or an arrow.",
+            "inputSchema": schema([
+                "text": ["type": "string", "description": "The characters to type"],
+                "key": ["type": "string", "description": "A single key to press: return, delete, escape, tab, space, up, down, left or right"],
+                "button": ["type": "string", "description": "The hardware button to press: home"],
+            ]),
+        ],
     ] }
 
-    private static func schema(_ properties: [String: Any]) -> [String: Any] {
-        ["type": "object", "properties": properties, "additionalProperties": false]
+    private static func schema(_ properties: [String: Any], required: [String] = []) -> [String: Any] {
+        var result: [String: Any] = ["type": "object", "properties": properties, "additionalProperties": false]
+        if !required.isEmpty { result["required"] = required }
+        return result
     }
 
     func call(_ name: String, _ arguments: [String: Any]) async -> [String: Any] {
@@ -135,6 +175,12 @@ public struct MCPServer: Sendable {
             case "preview_audit":
                 let data = try await backend.inspect(info.id, operation: "audit", arguments: [:])
                 return text(Self.readableAudit(data))
+            case "preview_tap":
+                return try await tap(info, arguments)
+            case "preview_swipe":
+                return try await swipe(info, arguments)
+            case "preview_type":
+                return try await type(info, arguments)
             default:
                 return failure("There is no tool called \(name)")
             }
@@ -146,6 +192,61 @@ public struct MCPServer: Sendable {
             return failure("The preview host did not answer: \(error)")
         }
     }
+
+    private func tap(_ info: SessionInfo, _ arguments: [String: Any]) async throws -> [String: Any] {
+        if let target = arguments["text"] as? String, !target.isEmpty {
+            let hello = try await backend.inspect(info.id, operation: "hello", arguments: [:])
+            let tree = try await backend.inspect(info.id, operation: "tree", arguments: ["maxDepth": 40])
+            guard let found = TapTarget.find(target, tree: tree, hello: hello) else {
+                return failure("Nothing on the screen says \"\(target)\". Use preview_tree to see what is there, or tap by position.")
+            }
+            try await backend.touch(info.id, .tap(x: found.x, y: found.y))
+            return try await afterTouch(info, "Tapped \(found.description).")
+        }
+        guard let x = number(arguments["x"]), let y = number(arguments["y"]) else {
+            return failure("Say what to tap: text, or both x and y between 0 and 1.")
+        }
+        try await backend.touch(info.id, .tap(x: x, y: y))
+        return try await afterTouch(info, "Tapped at \(Self.fraction(x)), \(Self.fraction(y)).")
+    }
+
+    private func swipe(_ info: SessionInfo, _ arguments: [String: Any]) async throws -> [String: Any] {
+        guard let x = number(arguments["x"]), let y = number(arguments["y"]), let toX = number(arguments["toX"]),
+            let toY = number(arguments["toY"])
+        else { return failure("A swipe needs x, y, toX and toY, each between 0 and 1.") }
+        let seconds = number(arguments["seconds"]) ?? 0.3
+        try await backend.touch(info.id, .swipe(x: x, y: y, toX: toX, toY: toY, seconds: seconds))
+        return try await afterTouch(
+            info, "Swiped from \(Self.fraction(x)), \(Self.fraction(y)) to \(Self.fraction(toX)), \(Self.fraction(toY)).")
+    }
+
+    private func type(_ info: SessionInfo, _ arguments: [String: Any]) async throws -> [String: Any] {
+        if let text = arguments["text"] as? String, !text.isEmpty {
+            try await backend.touch(info.id, .text(text))
+            return try await afterTouch(info, "Typed \(text.count) character\(text.count == 1 ? "" : "s").")
+        }
+        if let key = arguments["key"] as? String, !key.isEmpty {
+            try await backend.touch(info.id, .key(key))
+            return try await afterTouch(info, "Pressed \(key).")
+        }
+        if let button = arguments["button"] as? String, !button.isEmpty {
+            try await backend.touch(info.id, .button(button))
+            return try await afterTouch(info, "Pressed the \(button) button.")
+        }
+        return failure("Give text to type, a key to press, or a button.")
+    }
+
+    private func afterTouch(_ info: SessionInfo, _ said: String) async throws -> [String: Any] {
+        try await Task.sleep(for: settle)
+        let frame = try await backend.latestFrame(info.id)
+        return content([textPart(said), imagePart(frame)])
+    }
+
+    private func number(_ value: Any?) -> Double? {
+        (value as? Double) ?? (value as? Int).map(Double.init)
+    }
+
+    private static func fraction(_ value: Double) -> String { String(format: "%.2f", value) }
 
     private func resolve() async throws -> SessionInfo {
         let live = try await backend.sessions().filter { $0.state != .stopped }

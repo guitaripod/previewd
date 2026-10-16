@@ -49,11 +49,13 @@ func parse(_ arguments: [String]) -> (command: String, options: Options) {
 func makeContext(_ options: Options, inspector: PreviewInspector? = nil, hotReload: HotReloadKit? = nil) -> SessionContext {
     let set = options.home + "/devices"
     let simulator = Simctl(set: set)
+    let tool = SimVideoTool(home: options.home)
     return SessionContext(
         simulator: simulator, builder: XcodeBuilder(cache: options.home + "/derived"),
-        tool: SimVideoTool(home: options.home), deviceSet: set,
+        tool: tool, deviceSet: set,
         contributors: (inspector.map { [$0] } ?? []) + (hotReload.map { [$0.contributor] } ?? []),
-        buildSettings: hotReload == nil ? [] : HotReloadBuild.settings, fastPath: hotReload?.strategy)
+        buildSettings: hotReload == nil ? [] : HotReloadBuild.settings, fastPath: hotReload?.strategy,
+        companions: CompanionHost(tool: tool, home: options.home, deviceSet: set))
 }
 
 /// Where to bind. `--listen` wins over `--host`: `loopback` is this Mac only, `tailnet` is the
@@ -123,7 +125,8 @@ default:
         minimumFreeGigabytes: ProcessInfo.processInfo.environment["PREVIEWD_MIN_FREE_GB"].flatMap(Double.init) ?? 8)
     let fixes = FixCenter(tool: context.tool, hotReload: hotReload?.tools, inspector: inspector.tools)
     let available: (@Sendable () -> Bool)? = hotReload.map { kit in { @Sendable in kit.isAvailable } }
-    let facts = HostReader(simulator: context.simulator, tool: context.tool, hotReload: available)
+    let touching: (@Sendable () -> Bool)? = context.companions.map { host in { @Sendable in host.isAvailable } }
+    let facts = HostReader(simulator: context.simulator, tool: context.tool, hotReload: available, touch: touching)
     let router = PreviewServer.router(
         registry: registry, doctor: doctor, fixes: fixes, facts: facts, password: options.password,
         gate: gate, inspector: inspector)

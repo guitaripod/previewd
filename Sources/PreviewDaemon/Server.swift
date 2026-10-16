@@ -11,12 +11,17 @@ public actor HostReader {
     private let simulator: any SimulatorControl
     private let tool: SimVideoTool
     private let hotReload: (@Sendable () -> Bool)?
+    private let touch: (@Sendable () -> Bool)?
     private var cached: (at: Date, status: PreviewStatus)?
 
-    public init(simulator: any SimulatorControl, tool: SimVideoTool, hotReload: (@Sendable () -> Bool)? = nil) {
+    public init(
+        simulator: any SimulatorControl, tool: SimVideoTool, hotReload: (@Sendable () -> Bool)? = nil,
+        touch: (@Sendable () -> Bool)? = nil
+    ) {
         self.simulator = simulator
         self.tool = tool
         self.hotReload = hotReload
+        self.touch = touch
     }
 
     /// The host's facts as seen by one request: what is cached is the machine, and how this caller
@@ -53,7 +58,7 @@ public actor HostReader {
                 arch: arch),
             xcode: xcode, runtimes: runtimes,
             streaming: StreamingFacts(
-                encodings: ["mjpeg"], maximumFramesPerSecond: 60, touch: false,
+                encodings: ["mjpeg"], maximumFramesPerSecond: 60, touch: touch?() ?? false,
                 tool: tool.locate() == nil ? nil : "sim-video \(SimVideoRelease.version)",
                 hotReload: hotReload?() ?? false))
         cached = (Date(), status)
@@ -308,6 +313,7 @@ public enum PreviewServer {
         }
 
         PreviewViewRoutes.install(on: router, registry: registry, decoder: pictures)
+        TouchRoutes.install(on: router, registry: registry)
 
         return router
     }

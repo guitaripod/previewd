@@ -12,6 +12,10 @@ private final class FakeBackend: PreviewBackend, @unchecked Sendable {
     var landNext: BuildReport?
     var inspectAnswer = Data(#"{"findings":[]}"#.utf8)
     var inspected: [(String, String)] = []
+    var touches: [TouchRequest] = []
+    var touchError: Error?
+    var treeAnswer = Data()
+    var helloAnswer = Data(#"{"window":{"width":400,"height":800}}"#.utf8)
 
     init(_ infos: [SessionInfo]) {
         self.infos = infos
@@ -41,7 +45,16 @@ private final class FakeBackend: PreviewBackend, @unchecked Sendable {
 
     func inspect(_ id: String, operation: String, arguments: [String: Any]) async throws -> Data {
         lock.withLock { inspected.append((id, operation)) }
-        return inspectAnswer
+        switch operation {
+        case "hello": return helloAnswer
+        case "tree" where !treeAnswer.isEmpty: return treeAnswer
+        default: return inspectAnswer
+        }
+    }
+
+    func touch(_ id: String, _ request: TouchRequest) async throws {
+        if let touchError { throw touchError }
+        lock.withLock { touches.append(request) }
     }
 }
 
@@ -73,7 +86,7 @@ private final class FakeBackend: PreviewBackend, @unchecked Sendable {
     }
 
     private func server(_ backend: FakeBackend, project: String? = nil) -> MCPServer {
-        MCPServer(backend: backend, project: project, version: "0.1.0", patience: .seconds(3))
+        MCPServer(backend: backend, project: project, version: "0.1.0", patience: .seconds(3), settle: .milliseconds(1))
     }
 
     @Test func initializeNamesTheServerAndItsTools() async throws {
@@ -91,10 +104,14 @@ private final class FakeBackend: PreviewBackend, @unchecked Sendable {
         #expect((object["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
 
-    @Test func toolsListNamesTheFiveTools() async throws {
+    @Test func toolsListNamesTheEightTools() async throws {
         let answer = try result(await server(FakeBackend([])).handle(request("tools/list")))
         let names = (answer["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
-        #expect(names == ["preview_look", "preview_rebuild", "preview_status", "preview_tree", "preview_audit"])
+        #expect(
+            names == [
+                "preview_look", "preview_rebuild", "preview_status", "preview_tree", "preview_audit", "preview_tap",
+                "preview_swipe", "preview_type",
+            ])
     }
 
     @Test func lookReturnsTheLatestPictureWithWords() async throws {
@@ -164,6 +181,77 @@ private final class FakeBackend: PreviewBackend, @unchecked Sendable {
             await server(backend).handle(
                 request("tools/call", params: ["name": "preview_tree", "arguments": ["maxDepth": 4]])))
         #expect(backend.inspected.map(\.1) == ["audit", "tree"])
+    }
+
+    private func call(_ backend: FakeBackend, _ tool: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+        try result(
+            await server(backend).handle(request("tools/call", params: ["name": tool, "arguments": arguments])))
+    }
+
+    @Test func tapByPositionTouchesThereAndReturnsTheScreenAfterwards() async throws {
+        let backend = FakeBackend([info()])
+        let answer = try await call(backend, "preview_tap", ["x": 0.25, "y": 0.5])
+        #expect(backend.touches == [.tap(x: 0.25, y: 0.5)])
+        #expect(answer["isError"] as? Bool == false)
+        let content = try #require(answer["content"] as? [[String: Any]])
+        #expect(content.last?["type"] as? String == "image")
+    }
+
+    @Test func tapByTextFindsTheViewAndTapsItsCentre() async throws {
+        let backend = FakeBackend([info()])
+        backend.treeAnswer = Data(
+            (#"{"root":{"class":"UIWindow","frame":[0,0,400,800],"children":["#
+                + #"{"class":"UILabel","frame":[10,10,100,20],"text":"Save the date","children":[]},"#
+                + #"{"class":"SaveButton","frame":[100,700,200,50],"text":"Save","accessibility":{"label":"Save"},"children":[]},"#
+                + #"{"class":"UIButton","frame":[0,0,50,50],"hidden":true,"text":"Save","children":[]}]}}"#).utf8)
+        let answer = try await call(backend, "preview_tap", ["text": "save"])
+        #expect(answer["isError"] as? Bool == false)
+        let sent = try #require(backend.touches.first)
+        #expect(sent.action == .tap)
+        #expect(sent.x == 0.5)
+        #expect(sent.y == 725.0 / 800.0)
+    }
+
+    @Test func tapByTextThatIsNotThereSaysSoAndTouchesNothing() async throws {
+        let backend = FakeBackend([info()])
+        backend.treeAnswer = Data(#"{"root":{"class":"UIWindow","frame":[0,0,400,800],"children":[]}}"#.utf8)
+        let answer = try await call(backend, "preview_tap", ["text": "Settings"])
+        #expect(answer["isError"] as? Bool == true)
+        #expect(backend.touches.isEmpty)
+    }
+
+    @Test func tapNeedsEitherTextOrBothCoordinates() async throws {
+        let backend = FakeBackend([info()])
+        let answer = try await call(backend, "preview_tap", ["x": 0.5])
+        #expect(answer["isError"] as? Bool == true)
+        #expect(backend.touches.isEmpty)
+    }
+
+    @Test func swipeSendsBothEndsAndTheDuration() async throws {
+        let backend = FakeBackend([info()])
+        _ = try await call(backend, "preview_swipe", ["x": 0.5, "y": 0.8, "toX": 0.5, "toY": 0.2, "seconds": 0.5])
+        #expect(backend.touches == [.swipe(x: 0.5, y: 0.8, toX: 0.5, toY: 0.2, seconds: 0.5)])
+        let missing = try await call(backend, "preview_swipe", ["x": 0.5])
+        #expect(missing["isError"] as? Bool == true)
+    }
+
+    @Test func typeSendsTextAKeyOrAButton() async throws {
+        let backend = FakeBackend([info()])
+        _ = try await call(backend, "preview_type", ["text": "hello"])
+        _ = try await call(backend, "preview_type", ["key": "return"])
+        _ = try await call(backend, "preview_type", ["button": "home"])
+        #expect(backend.touches == [.text("hello"), .key("return"), .button("home")])
+        let empty = try await call(backend, "preview_type", [:])
+        #expect(empty["isError"] as? Bool == true)
+    }
+
+    @Test func aRefusedTouchIsTheAgentsErrorNotACrash() async throws {
+        let backend = FakeBackend([info()])
+        backend.touchError = PreviewToolError.failed("The preview host answered 501: no touch tool")
+        let answer = try await call(backend, "preview_tap", ["x": 0.5, "y": 0.5])
+        #expect(answer["isError"] as? Bool == true)
+        let text = try #require((answer["content"] as? [[String: Any]])?.first?["text"] as? String)
+        #expect(text.contains("501"))
     }
 
     @Test func anUnknownToolIsAnErrorResultNotACrash() async throws {

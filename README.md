@@ -35,6 +35,7 @@ That builds previewd, copies it to `~/Library/Application Support/previewd/bin`,
 | `GET /sessions/:id/history`, `GET /sessions/:id/history/:n/picture.jpg` | Pictures kept when the app first showed and when each build landed (40 at most), and one of them |
 | `GET /sessions/:id/diff?a=ID&b=ID\|live` | Where two kept pictures differ, as rectangles (macOS only; 501 elsewhere) |
 | `POST /sessions/:id/variants`, `GET /variants/:job`, `GET /variants/:job/:n.jpg` | Show the screen in several appearances, text sizes or launch arguments (16 at most, one run per session) and fetch each picture, counting from 0 |
+| `POST /sessions/:id/touch` | Operate the app on the picture: `{"action":"tap","x":0.5,"y":0.4}`, `{"action":"swipe","x":…,"y":…,"toX":…,"toY":…,"seconds":0.3}`, `{"action":"text","text":"hello"}`, `{"action":"key","key":"return"}` or `{"action":"button","button":"home"}`. Positions are fractions of the picture from its top-left corner. Answers 204 when delivered; 400 for a position outside the picture or text that is not ASCII, 404 for an unknown session, 409 while the app is not showing, 501 on a Mac without the touch tool, 502 when the simulator refused it |
 | `POST /sessions/:id/inspect/:operation` | Ask the running app about its own screen: `hello`, `tree`, `hit` (what is at a point) and `audit` (contrast, tap target size, truncated text, missing VoiceOver labels). Needs the inspector, which the doctor offers as an optional fix |
 
 ## Instant updates
@@ -44,6 +45,14 @@ When the doctor's optional "Instant updates" row is on, a saved change to a Swif
 ## The inspector
 
 The optional "Screen inspector" row builds a small library on this Mac with its own Xcode and loads it into the preview app only. It listens on `127.0.0.1` and answers one line of JSON per request; the daemon is the only caller. `previewd mcp` exposes the same facts to a coding agent as `preview_tree` and `preview_audit`, next to `preview_look`, `preview_rebuild` and `preview_status`.
+
+## Touch
+
+A picture you cannot operate only shows the first screen, so `POST /sessions/:id/touch` taps, swipes, types and presses Home on the simulator the way a hand would, and `previewd mcp` offers the same to a coding agent as `preview_tap`, `preview_swipe` and `preview_type`, each answering with the screen afterwards. `preview_tap` takes either a position or the text of what to tap (a button's title, a label, a field's placeholder, an accessibility label or identifier), which it finds in the inspector's tree.
+
+The touches are real HID events, not calls into the app, so scroll views fling, text fields take the keyboard and system gestures work. They are delivered by `idb_companion`, which is in the same release archive as the screen streamer and is installed with it. The daemon starts one per session, the first time a touch arrives, with the session's own device set, and ends it with the session. Companions are written down in `companions/` under the home, so a daemon that died without ending them finds and ends them at its next start (only a process whose recorded id still runs `idb_companion` on that session's own socket is ended, and never by name). `status` reports `streaming.touch` when the companion is installed. The companion talks gRPC over a unix socket; the daemon speaks it through `curl`, with the few messages written by hand.
+
+Positions are converted to points on the device's screen, which the companion reports. Text is typed with the US keyboard layout, so only ASCII is accepted, and a request that contains anything else is refused whole rather than half typed.
 
 ## Disk
 

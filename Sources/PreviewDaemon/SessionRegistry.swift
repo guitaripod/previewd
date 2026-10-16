@@ -79,6 +79,7 @@ public actor SessionRegistry {
     }
 
     public func clearOrphans() async -> Int {
+        _ = await context.companions?.ledger.clearOrphans()
         guard let devices = try? await context.simulator.devices() else { return 0 }
         var cleared = 0
         for (_, device) in devices where device.name.hasPrefix("pv-") {

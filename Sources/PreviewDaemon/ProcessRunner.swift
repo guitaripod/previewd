@@ -88,7 +88,7 @@ public enum ProcessRunner {
     public static func run(
         _ executable: String, _ arguments: [String], environment extra: [String: String] = [:],
         directory: String? = nil, timeout: TimeInterval? = nil, outputLimit: Int = 8_000_000,
-        onLine: (@Sendable (String) -> Void)? = nil
+        input body: Data? = nil, onLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -143,7 +143,15 @@ public enum ProcessRunner {
                 }
                 do {
                     try process.run()
-                    try? input.fileHandleForWriting.close()
+                    if let body {
+                        let writer = input.fileHandleForWriting
+                        DispatchQueue.global().async {
+                            try? writer.write(contentsOf: body)
+                            try? writer.close()
+                        }
+                    } else {
+                        try? input.fileHandleForWriting.close()
+                    }
                 } catch {
                     process.terminationHandler = nil
                     output.fileHandleForReading.readabilityHandler = nil
