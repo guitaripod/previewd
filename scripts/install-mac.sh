@@ -165,7 +165,7 @@ allow_through_firewall() {
     say "macOS firewall: previewd is allowed to accept incoming connections"
     return 0
   fi
-  say "macOS firewall: previewd cannot accept connections from other devices until it is allowed. Run this once, and again after each update (the firewall tracks the exact build):"
+  say "macOS firewall: previewd cannot accept connections from other devices until it is allowed. Run this once (the build is signed under a fixed identity, so an update keeps the permission):"
   say "  $(firewall_command)"
 }
 
@@ -180,9 +180,16 @@ build_binary() {
   (cd "$REPO" && swift build -c release)
 }
 
+sign_binary() {
+  codesign --force --sign - --identifier "$LABEL" \
+    --requirements "=designated => identifier \"$LABEL\"" "$1" >/dev/null 2>&1 ||
+    say "could not re-sign the build; macOS will ask to allow it through the firewall again after each update"
+}
+
 install_binary() {
   mkdir -p "$BIN_DIR"
   cp "$REPO/.build/release/previewd" "$BIN.new"
+  sign_binary "$BIN.new"
   mv -f "$BIN.new" "$BIN"
 }
 
