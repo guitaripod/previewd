@@ -567,3 +567,14 @@ public struct TouchRequest: Codable, Sendable, Equatable {
         TouchRequest(action: .button, button: button)
     }
 }
+
+/// The screen orientation a client asks the host for: portrait, portraitUpsideDown,
+/// landscapeLeft or landscapeRight. The host turns the simulator, and the next picture arrives
+/// in the new shape.
+public struct OrientationRequest: Codable, Sendable, Equatable {
+    public var value: String
+
+    public init(value: String) {
+        self.value = value
+    }
+}

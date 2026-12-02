@@ -218,6 +218,21 @@ public enum PreviewServer {
             return Response(status: .accepted)
         }
 
+        router.post("sessions/:id/orientation") { request, context in
+            guard let session = await registry.session(context.parameters.get("id") ?? "") else {
+                return notFound("no such session")
+            }
+            struct Value: Decodable { var value: String }
+            do {
+                try await session.setOrientation(try await decodeBody(request, as: Value.self).value)
+                return Response(status: .noContent)
+            } catch let error as TouchError {
+                return jsonResponse(["error": error.words], status: .conflict)
+            } catch {
+                return jsonResponse(["error": "\(error)"], status: .badGateway)
+            }
+        }
+
         router.get("sessions/:id/frame.jpg") { _, context in
             guard let session = await registry.session(context.parameters.get("id") ?? "") else {
                 return notFound("no such session")

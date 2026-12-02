@@ -192,6 +192,20 @@ import Testing
         #expect(throws: TouchError.self) { try TouchPlan.events(for: .button("power"), screen: phone) }
     }
 
+    @Test func theSwitcherIsTheDoublePressAHandMakes() throws {
+        #expect(
+            try TouchPlan.events(for: .button("switcher"), screen: phone) == [
+                .button(.home, .down), .delay(0.05), .button(.home, .up), .delay(0.15),
+                .button(.home, .down), .delay(0.05), .button(.home, .up),
+            ])
+    }
+
+    @Test func lockSideAndSiriAreHardwareButtons() throws {
+        #expect(try TouchPlan.events(for: .button("lock"), screen: phone) == [.button(.lock, .down), .delay(0.05), .button(.lock, .up)])
+        #expect(try TouchPlan.events(for: .button("side"), screen: phone) == [.button(.side, .down), .delay(0.05), .button(.side, .up)])
+        #expect(try TouchPlan.events(for: .button("siri"), screen: phone) == [.button(.siri, .down), .delay(0.05), .button(.siri, .up)])
+    }
+
     @Test func eachFailureHasItsOwnStatus() {
         #expect(TouchRoutes.status(for: .notLive) == .conflict)
         #expect(TouchRoutes.status(for: .unavailable("")) == .notImplemented)

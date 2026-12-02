@@ -126,6 +126,27 @@ public actor Companion {
         }
     }
 
+    /// Turns the simulator's screen the way Device Hub's rotate button does. The companion writes
+    /// the simulator's own orientation control, so the next frame arrives in the new shape.
+    public func setOrientation(_ value: String) async throws {
+        let orientation: UInt64
+        switch value {
+        case "portrait": orientation = 0
+        case "portraitUpsideDown", "upsideDown": orientation = 1
+        case "landscapeLeft": orientation = 2
+        case "landscapeRight": orientation = 3
+        default:
+            throw TouchError.invalid(
+                "The orientations are portrait, portraitUpsideDown, landscapeLeft and landscapeRight")
+        }
+        try await serialized { [self] in
+            var message = ProtoWriter()
+            message.varint(field: 1, orientation)
+            _ = try await call("set_orientation", GRPCFrame.wrap(message.data))
+        }
+        measured = nil
+    }
+
     func screen() async throws -> ScreenGeometry {
         if let measured { return measured }
         let answer = try await call("describe", GRPCFrame.wrap(Data()))

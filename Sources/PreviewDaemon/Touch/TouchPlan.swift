@@ -39,7 +39,7 @@ public struct ScreenGeometry: Sendable, Equatable {
 /// Turns what a person or an agent asked for into the presses the simulator takes. It does no
 /// I/O, so every rule about what is accepted can be tested without a Mac.
 public enum TouchPlan {
-    public static let tapHold = 0.06
+    public static let tapHold = 0.045
     public static let swipeSeconds = 0.3
     public static let longestSwipe = 5.0
     public static let longestText = 500
@@ -72,11 +72,26 @@ public enum TouchPlan {
             }
             return [.key(code, .down), .key(code, .up)]
         case .button:
-            switch request.button?.lowercased() {
-            case "home": return [.button(.home, .down), .button(.home, .up)]
-            default: throw TouchError.invalid("The only button is home")
-            }
+            return try buttons(named: request.button?.lowercased())
         }
+    }
+
+    /// The hardware buttons a phone has, plus the switcher, which is the double press a hand makes
+    /// on the Home button rather than a button of its own.
+    static func buttons(named name: String?) throws -> [HIDEvent] {
+        switch name {
+        case "home": return [.button(.home, .down), .button(.home, .up)]
+        case "switcher", "appswitcher", "app switcher": return press(.home) + [.delay(0.15)] + press(.home)
+        case "lock": return press(.lock)
+        case "side": return press(.side)
+        case "siri": return press(.siri)
+        default:
+            throw TouchError.invalid("The buttons are home, switcher, lock, side and siri")
+        }
+    }
+
+    static func press(_ button: HIDButton) -> [HIDEvent] {
+        [.button(button, .down), .delay(0.05), .button(button, .up)]
     }
 
     /// The companion's own swipe event ignores its duration on this release, so a drag is drawn

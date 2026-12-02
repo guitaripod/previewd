@@ -341,6 +341,16 @@ public actor PreviewSession {
         try await channel.perform(request)
     }
 
+    /// Turns the screen under the running app, the way the rotate button under Device Hub does.
+    public func setOrientation(_ value: String) async throws {
+        guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
+        guard let host = context.companions, let channel = companion ?? host.companion(session: id, udid: device.udid) else {
+            throw TouchError.unavailable("This Mac has no touch tool installed")
+        }
+        companion = channel
+        try await channel.setOrientation(value)
+    }
+
     /// What a variant run reads first so it can put everything back: the two device settings, the
     /// arguments the app was started with, and whether the app is up.
     public func currentSettings() -> SessionSettings {
