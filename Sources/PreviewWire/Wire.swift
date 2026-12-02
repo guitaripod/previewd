@@ -528,6 +528,9 @@ public struct TouchRequest: Codable, Sendable, Equatable {
     public enum Action: String, Codable, Sendable {
         case tap
         case swipe
+        case began
+        case moved
+        case ended
         case text
         case key
         case button

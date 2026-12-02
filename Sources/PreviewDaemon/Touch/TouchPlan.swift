@@ -51,6 +51,9 @@ public enum TouchPlan {
         case .tap:
             let at = try screen.point(x: request.x, y: request.y)
             return [.touch(x: at.x, y: at.y, direction: .down), .delay(tapHold), .touch(x: at.x, y: at.y, direction: .up)]
+        case .began, .moved, .ended:
+            let at = try screen.point(x: request.x, y: request.y)
+            return [.touch(x: at.x, y: at.y, direction: request.action == .ended ? .up : .down)]
         case .swipe:
             let from = try screen.point(x: request.x, y: request.y)
             let to = try screen.point(x: request.toX, y: request.toY)
