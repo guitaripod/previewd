@@ -233,6 +233,21 @@ public enum PreviewServer {
             }
         }
 
+        router.post("sessions/:id/hinge") { request, context in
+            guard let session = await registry.session(context.parameters.get("id") ?? "") else {
+                return notFound("no such session")
+            }
+            do {
+                let body = try await decodeBody(request, as: HingeRequest.self)
+                try await session.setHinge(body.angle)
+                return Response(status: .noContent)
+            } catch let error as TouchError {
+                return jsonResponse(["error": error.words], status: .conflict)
+            } catch {
+                return jsonResponse(["error": "\(error)"], status: .badGateway)
+            }
+        }
+
         router.get("sessions/:id/frame.jpg") { _, context in
             guard let session = await registry.session(context.parameters.get("id") ?? "") else {
                 return notFound("no such session")

@@ -332,6 +332,10 @@ public struct CompanionHost: Sendable {
     public var isAvailable: Bool { tool.locate() != nil }
 
     func companion(session: String, udid: String) -> Companion? {
+        companion(session: session, udid: udid, deviceSet: deviceSet)
+    }
+
+    func companion(session: String, udid: String, deviceSet: String) -> Companion? {
         guard let executable = tool.locate() else { return nil }
         return Companion(session: session, udid: udid, deviceSet: deviceSet, executable: executable, ledger: ledger)
     }

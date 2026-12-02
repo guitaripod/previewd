@@ -85,8 +85,11 @@ public enum TouchPlan {
         case "lock": return press(.lock)
         case "side": return press(.side)
         case "siri": return press(.siri)
+        case "volumeup", "volume-up", "volup": return press(.volumeUp)
+        case "volumedown", "volume-down", "voldown": return press(.volumeDown)
+        case "playpause", "play-pause": return press(.playPause)
         default:
-            throw TouchError.invalid("The buttons are home, switcher, lock, side and siri")
+            throw TouchError.invalid("The buttons are home, switcher, lock, side, siri, volumeUp, volumeDown and playPause")
         }
     }
 

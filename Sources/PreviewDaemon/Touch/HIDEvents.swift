@@ -11,6 +11,9 @@ enum HIDButton: UInt64, Sendable {
     case lock = 2
     case side = 3
     case siri = 4
+    case playPause = 5
+    case volumeUp = 6
+    case volumeDown = 7
 }
 
 /// One message of the companion's `hid` call: a press of a finger, a button or a key, or a pause

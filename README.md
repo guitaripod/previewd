@@ -29,7 +29,7 @@ The macOS firewall counts each build of an ad hoc signed program as a new progra
 | `GET /projects?path=` | Find the apps under a folder |
 | `GET /sessions`, `POST /sessions` | List sessions, start one |
 | `GET /sessions/:id`, `DELETE /sessions/:id` | Read one, stop one |
-| `POST /sessions/:id/rebuild`, `launch`, `appearance`, `contentsize`, `orientation` | Rebuild, relaunch with arguments, set light or dark, set the text size, turn the screen |
+| `POST /sessions/:id/rebuild`, `launch`, `appearance`, `contentsize`, `orientation`, `hinge` | Rebuild, relaunch with arguments, set light or dark, set the text size, turn the screen, fold an iPhone Duo |
 | `GET /sessions/:id/frame.jpg` | The latest picture |
 | `GET /sessions/:id/frames` | The live stream of pictures |
 | `GET /sessions/:id/events` | Progress and build events as server-sent events |
@@ -37,7 +37,7 @@ The macOS firewall counts each build of an ad hoc signed program as a new progra
 | `GET /sessions/:id/history`, `GET /sessions/:id/history/:n/picture.jpg` | Pictures kept when the app first showed and when each build landed (40 at most), and one of them |
 | `GET /sessions/:id/diff?a=ID&b=ID\|live` | Where two kept pictures differ, as rectangles (macOS only; 501 elsewhere) |
 | `POST /sessions/:id/variants`, `GET /variants/:job`, `GET /variants/:job/:n.jpg` | Show the screen in several appearances, text sizes or launch arguments (16 at most, one run per session) and fetch each picture, counting from 0 |
-| `POST /sessions/:id/touch` | Operate the app on the picture: `{"action":"tap","x":0.5,"y":0.4}`, `{"action":"swipe","x":…,"y":…,"toX":…,"toY":…,"seconds":0.3}`, `{"action":"text","text":"hello"}`, `{"action":"key","key":"return"}` or `{"action":"button","button":"home"}`. Buttons are `home`, `switcher` (the double Home press), `lock`, `side` and `siri`. Positions are fractions of the picture from its top-left corner. Answers 204 when delivered; 400 for a position outside the picture or text that is not ASCII, 404 for an unknown session, 409 while the app is not showing, 501 on a Mac without the touch tool, 502 when the simulator refused it |
+| `POST /sessions/:id/touch` | Operate the app on the picture: `{"action":"tap","x":0.5,"y":0.4}`, `{"action":"swipe","x":…,"y":…,"toX":…,"toY":…,"seconds":0.3}`, `{"action":"text","text":"hello"}`, `{"action":"key","key":"return"}` or `{"action":"button","button":"home"}`. Buttons are `home`, `switcher` (the double Home press), `lock`, `side`, `siri`, `volumeUp`, `volumeDown` and `playPause`. Positions are fractions of the picture from its top-left corner. Answers 204 when delivered; 400 for a position outside the picture or text that is not ASCII, 404 for an unknown session, 409 while the app is not showing, 501 on a Mac without the touch tool, 502 when the simulator refused it |
 | `POST /sessions/:id/inspect/:operation` | Ask the running app about its own screen: `hello`, `tree`, `hit` (what is at a point) and `audit` (contrast, tap target size, truncated text, missing VoiceOver labels). Needs the inspector, which the doctor offers as an optional fix |
 
 ## Instant updates

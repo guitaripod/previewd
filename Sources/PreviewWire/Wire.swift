@@ -224,11 +224,12 @@ public struct SessionRequest: Codable, Sendable, Equatable {
     public var launchArguments: [String]
     public var environment: [String: String]
     public var watch: Bool
+    public var deviceOnly: Bool?
 
     public init(
         project: ProjectRef, deviceType: String, runtime: String? = nil, appearance: String? = nil,
         contentSize: String? = nil, launchArguments: [String] = [], environment: [String: String] = [:],
-        watch: Bool = true
+        watch: Bool = true, deviceOnly: Bool? = nil
     ) {
         self.project = project
         self.deviceType = deviceType
@@ -238,6 +239,16 @@ public struct SessionRequest: Codable, Sendable, Equatable {
         self.launchArguments = launchArguments
         self.environment = environment
         self.watch = watch
+        self.deviceOnly = deviceOnly
+    }
+}
+
+/// A fold request for the iPhone Duo: 0 degrees closed, 180 open.
+public struct HingeRequest: Codable, Sendable, Equatable {
+    public var angle: Double
+
+    public init(angle: Double) {
+        self.angle = angle
     }
 }
 

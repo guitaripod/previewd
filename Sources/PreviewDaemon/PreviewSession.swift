@@ -67,6 +67,12 @@ public actor PreviewSession {
     private var launchedPID: Int32?
     private var companion: Companion?
 
+    private static let defaultDeviceSet = (NSHomeDirectory() as NSString).appendingPathComponent(
+        "Library/Developer/CoreSimulator/Devices")
+
+    private var deviceOnly: Bool { request.deviceOnly == true }
+    private var simulationSet: String { deviceOnly ? Self.defaultDeviceSet : context.deviceSet }
+
     public init(id: String, request: SessionRequest, context: SessionContext) {
         self.id = id
         self.request = request
@@ -123,6 +129,10 @@ public actor PreviewSession {
     }
 
     private func prepare() async {
+        if deviceOnly {
+            await prepareDevice()
+            return
+        }
         do {
             let resolved = try context.builder.resolve(request.project)
             project = resolved
@@ -158,6 +168,41 @@ public actor PreviewSession {
         }
     }
 
+    /// A device session has no app to build: it boots the Mac's own iPhone Duo and streams the
+    /// home screen, so the apps already on that simulator are the ones a person uses.
+    private func prepareDevice() async {
+        do {
+            transition(.preparing, "Finding the iPhone Duo")
+            let simulator = Simctl(set: Self.defaultDeviceSet)
+            let devices = try await simulator.devices()
+            guard let found = devices.first(where: {
+                $0.device.deviceTypeIdentifier?.contains("iPhone-Duo") == true || $0.device.name == "iPhone Duo"
+            }) else {
+                throw SimctlError.failed("No iPhone Duo is installed on this Mac")
+            }
+            device = DeviceInfo(
+                udid: found.device.udid, name: found.device.name,
+                deviceType: found.device.deviceTypeIdentifier ?? request.deviceType,
+                runtime: found.runtime)
+            if !found.device.booted { try await simulator.boot(found.device.udid) }
+            if let host = context.companions,
+                let channel = host.companion(
+                    session: id, udid: found.device.udid, deviceSet: Self.defaultDeviceSet)
+            {
+                companion = channel
+                try? await channel.setHinge(180)
+            }
+            transition(.preparing, "Opening the screen")
+            try startStream()
+            transition(.live, nil)
+            emit("device.ready", "The iPhone Duo is ready")
+        } catch is CancellationError {
+            return
+        } catch {
+            transition(.failed, Self.words(for: error))
+        }
+    }
+
     private func chooseRuntime() async throws -> String {
         let runtimes = try await context.simulator.runtimes().filter { $0.usable }
         if let wanted = request.runtime, runtimes.contains(where: { $0.identifier == wanted }) { return wanted }
@@ -186,7 +231,7 @@ public actor PreviewSession {
             throw SimctlError.failed("The screen streamer is not installed on this Mac")
         }
         let stream = SimVideoStream(
-            tool: tool, set: context.deviceSet, udid: device.udid, scale: context.streamScale,
+            tool: tool, set: simulationSet, udid: device.udid, scale: context.streamScale,
             quality: context.streamQuality, hub: hub)
         try stream.start { [weak self] status in
             guard let self else { return }
@@ -341,7 +386,9 @@ public actor PreviewSession {
     /// leave as points on the device's own screen.
     public func touch(_ request: TouchRequest) async throws {
         guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
-        guard let host = context.companions, let channel = companion ?? host.companion(session: id, udid: device.udid) else {
+        guard let host = context.companions,
+            let channel = companion ?? host.companion(session: id, udid: device.udid, deviceSet: simulationSet)
+        else {
             throw TouchError.unavailable("This Mac has no touch tool installed")
         }
         companion = channel
@@ -351,11 +398,25 @@ public actor PreviewSession {
     /// Turns the screen under the running app, the way the rotate button under Device Hub does.
     public func setOrientation(_ value: String) async throws {
         guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
-        guard let host = context.companions, let channel = companion ?? host.companion(session: id, udid: device.udid) else {
+        guard let host = context.companions,
+            let channel = companion ?? host.companion(session: id, udid: device.udid, deviceSet: simulationSet)
+        else {
             throw TouchError.unavailable("This Mac has no touch tool installed")
         }
         companion = channel
         try await channel.setOrientation(value)
+    }
+
+    /// Folds an iPhone Duo through its hinge: 0 degrees closed, 180 open.
+    public func setHinge(_ angle: Double) async throws {
+        guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
+        guard let host = context.companions,
+            let channel = companion ?? host.companion(session: id, udid: device.udid, deviceSet: simulationSet)
+        else {
+            throw TouchError.unavailable("This Mac has no touch tool installed")
+        }
+        companion = channel
+        try await channel.setHinge(angle)
     }
 
     /// What a variant run reads first so it can put everything back: the two device settings, the
@@ -426,7 +487,7 @@ public actor PreviewSession {
         if let stream { await stream.stop() }
         if let companion { await companion.stop() }
         if let product, !device.udid.isEmpty { try? await context.simulator.terminate(device.udid, bundleID: product.bundleID) }
-        if !device.udid.isEmpty {
+        if !device.udid.isEmpty, device.name.hasPrefix("pv-") {
             try? await context.simulator.shutdown(device.udid)
             try? await context.simulator.delete(device.udid)
         }
