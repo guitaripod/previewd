@@ -254,7 +254,7 @@ public enum PreviewServer {
             let (subscriber, frames) = await hub.subscribe()
             let hello = try? PreviewJSON.encoder.encode(await session.info())
             let body = ResponseBody { writer in
-                let merged = AsyncStream<StreamItem>.makeStream(bufferingPolicy: .bufferingNewest(4))
+                let merged = AsyncStream<StreamItem>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let feeder = Task {
                     for await frame in frames { merged.continuation.yield(.frame(frame)) }
                     merged.continuation.finish()
