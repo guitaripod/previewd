@@ -138,6 +138,13 @@ public actor PreviewSession {
             let udid = try await context.simulator.create(name: device.name, deviceType: request.deviceType, runtime: runtime)
             device.udid = udid
             try await context.simulator.boot(udid)
+            if request.deviceType.localizedCaseInsensitiveContains("duo"),
+                let host = context.companions,
+                let channel = companion ?? host.companion(session: id, udid: udid)
+            {
+                companion = channel
+                try? await channel.setHinge(180)
+            }
             if let appearance = request.appearance { try? await context.simulator.setAppearance(udid, appearance) }
             if let size = request.contentSize { try? await context.simulator.setContentSize(udid, size) }
             try startStream()

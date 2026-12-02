@@ -126,6 +126,17 @@ public actor Companion {
         }
     }
 
+    /// Folds an iPhone Duo. The angle is degrees between the panels: 0 closed, 180 open. Other
+    /// simulators refuse it, so the caller treats a failure as "this device has no hinge".
+    public func setHinge(_ angle: Double) async throws {
+        guard angle.isFinite, (0...180).contains(angle) else {
+            throw TouchError.invalid("The hinge angle is between 0 and 180 degrees")
+        }
+        try await serialized { [self] in
+            _ = try await call("hid", HIDEvent.body([.hinge(angle)]))
+        }
+    }
+
     /// Turns the simulator's screen the way Device Hub's rotate button does. The companion writes
     /// the simulator's own orientation control, so the next frame arrives in the new shape.
     public func setOrientation(_ value: String) async throws {

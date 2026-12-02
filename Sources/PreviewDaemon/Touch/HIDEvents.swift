@@ -20,6 +20,7 @@ enum HIDEvent: Sendable, Equatable {
     case button(HIDButton, HIDDirection)
     case key(UInt64, HIDDirection)
     case delay(Double)
+    case hinge(Double)
 
     var encoded: Data {
         var event = ProtoWriter()
@@ -49,6 +50,8 @@ enum HIDEvent: Sendable, Equatable {
             }
         case .delay(let seconds):
             event.message(field: 3) { $0.double(field: 1, seconds) }
+        case .hinge(let angle):
+            event.message(field: 8) { $0.double(field: 1, angle) }
         }
         return event.data
     }
