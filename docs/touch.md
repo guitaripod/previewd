@@ -4,7 +4,7 @@ How previewd operates the app on the picture, what was measured on the way, and 
 
 ## The road
 
-`simctl` has no touch command and no keyboard command. The input call that works is the `hid` method of `idb_companion`, the gRPC server in the idb release that previewd already installs for `sim-video`. idb 1.7 sends touches and keys through `dtuhidd`, a daemon inside the simulator, which is the transport that survives Xcode 27 dropping the Indigo events.
+`simctl` has no touch command and no keyboard command. The input call that works is the `hid` method of `idb_companion`, the gRPC server in the idb release that previewd already installs for `sim-video`. idb 1.7 sends touches and keys through `dtuhidd`, a daemon inside the simulator, which is the transport that survives Xcode 27 dropping the Indigo events. A device session now takes the faster road in "The device session's fast road" below; the companion remains the road for app previews and for the buttons simhost could not prove.
 
     idb_companion --udid UDID --device-set-path SET --grpc-domain-sock SOCKET --log-file-path LOG --idle-shutdown-time 900
 
@@ -36,6 +36,20 @@ The call is client-streaming: the frames of one request body are delivered in or
 - Once, on a freshly created iPhone, text typed straight after tapping the field did not appear although the same sequence passed on the next run and on an iPad; the keyboard events were delivered, so the likely cause is the field not yet being first responder. `scripts/live-touch.py` is the check to repeat.
 - The first call to a fresh companion negotiates the input transport with the simulator: 3.4 s on a quiet Mac, 130 s on a saturated one. previewd pays that once with an empty call right after the companion starts, and a companion that is slow to answer is never restarted for being slow (a restart negotiates again).
 - `idb_companion --log-hid-details` is left off: it writes every key code to the log.
+
+## The device session's fast road
+
+A device session sends its input to `simhost` instead of the companion: one host process per simulator, one Unix socket, and a tap is a write down a connection rather than a process for every call (`Sources/PreviewDaemon/Touch/SimHostInput.swift`). The host is started and greeted before the session says it is live, so the first touch pays no warm-up. App previews, and the buttons simhost could not prove on this Xcode (home, the switcher, Siri and play/pause), stay on the companion.
+
+Measured on this Mac with Xcode 27.1 and an iPhone Duo on iOS 27.3, with the load average around 175:
+
+- A fold answered 204 in 0.5 to 0.6 ms and the picture went from the cover to the inner screen and back.
+- A tap answered 204 in 127 ms, of which 45 ms is the hold the tap is defined to have; the host saw down and up 126 ms apart.
+- A beginning or an ending answered 204 in 0.5 to 1.1 ms; the probe app's screen turned white for the finger and black when it lifted.
+- Eight characters of text answered 204 in 0.6 ms and read back as `Hello 42` from the probe's own container.
+- The same Mac's idb companion took 843 ms for a warm beginning.
+
+The streamer turns a picture to the interface orientation, while simhost takes points in the panel's own frame. Positions are passed straight through, as the routes describe, so a tap on an inner screen held landscape lands on the point that raw fraction names in the panel, not at that fraction of the picture; the two agree when the panel is portrait and at the centre either way. A tap on the cover, which is portrait, lands where the picture says.
 
 ## Checked live
 

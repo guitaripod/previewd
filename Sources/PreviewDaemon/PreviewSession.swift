@@ -14,13 +14,16 @@ public struct SessionContext: Sendable {
     public var buildSettings: [String]
     public var fastPath: (any ReloadStrategy)?
     public var companions: CompanionHost?
+    public var simHost: SimHostTool?
 
     public init(
         simulator: any SimulatorControl, builder: XcodeBuilder, tool: SimVideoTool, deviceSet: String,
         streamScale: Double = 0.5, streamQuality: Double = 0.7, contributors: [any LaunchContributor] = [],
-        buildSettings: [String] = [], fastPath: (any ReloadStrategy)? = nil, companions: CompanionHost? = nil
+        buildSettings: [String] = [], fastPath: (any ReloadStrategy)? = nil, companions: CompanionHost? = nil,
+        simHost: SimHostTool? = nil
     ) {
         self.companions = companions
+        self.simHost = simHost
         self.contributors = contributors
         self.buildSettings = buildSettings
         self.fastPath = fastPath
@@ -66,6 +69,7 @@ public actor PreviewSession {
     private var appRestarts: [Date] = []
     private var launchedPID: Int32?
     private var companion: Companion?
+    private var simHostInput: SimHostInput?
 
     private static let defaultDeviceSet = (NSHomeDirectory() as NSString).appendingPathComponent(
         "Library/Developer/CoreSimulator/Devices")
@@ -185,7 +189,10 @@ public actor PreviewSession {
                 deviceType: found.device.deviceTypeIdentifier ?? request.deviceType,
                 runtime: found.runtime)
             if !found.device.booted { try await simulator.boot(found.device.udid) }
-            if let host = context.companions,
+            if let input = await fastInput(udid: found.device.udid) {
+                simHostInput = input
+                try? await input.setHinge(180)
+            } else if let host = context.companions,
                 let channel = host.companion(
                     session: id, udid: found.device.udid, deviceSet: Self.defaultDeviceSet)
             {
@@ -200,6 +207,22 @@ public actor PreviewSession {
             return
         } catch {
             transition(.failed, Self.words(for: error))
+        }
+    }
+
+    /// The fast road for a device session's input, started and greeted before the session goes
+    /// live so the first touch finds a socket rather than a process to wait for. A host that will
+    /// not start is no reason to lose touch: the session keeps the companion's road instead.
+    private func fastInput(udid: String) async -> SimHostInput? {
+        guard let tool = context.simHost, let executable = tool.locate() else { return nil }
+        let input = SimHostInput(session: id, udid: udid, executable: executable)
+        do {
+            try await input.prewarm()
+            return input
+        } catch {
+            await input.stop()
+            emit("input.fallback", "simhost did not start, so touches keep the idb companion")
+            return nil
         }
     }
 
@@ -382,41 +405,58 @@ public actor PreviewSession {
         emit("contentSize", size)
     }
 
-    /// Operates the app the way a hand would. Positions arrive as fractions of the picture and
-    /// leave as points on the device's own screen.
+    /// Operates the app the way a hand would. Positions arrive as fractions of the picture, go
+    /// down the host's socket when it is there, and reach the companion only when the host cannot
+    /// take them. A request the rules refuse is refused before either road is used.
     public func touch(_ request: TouchRequest) async throws {
         guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
-        guard let host = context.companions,
-            let channel = companion ?? host.companion(session: id, udid: device.udid, deviceSet: simulationSet)
-        else {
-            throw TouchError.unavailable("This Mac has no touch tool installed")
-        }
-        companion = channel
-        try await channel.perform(request)
+        if try await hosted({ try await $0.perform(request) }) == .handled { return }
+        try await companionChannel().perform(request)
     }
 
     /// Turns the screen under the running app, the way the rotate button under Device Hub does.
     public func setOrientation(_ value: String) async throws {
         guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
-        guard let host = context.companions,
-            let channel = companion ?? host.companion(session: id, udid: device.udid, deviceSet: simulationSet)
-        else {
-            throw TouchError.unavailable("This Mac has no touch tool installed")
-        }
-        companion = channel
-        try await channel.setOrientation(value)
+        if try await hosted({
+            try await $0.setOrientation(value)
+            return .handled
+        }) == .handled { return }
+        try await companionChannel().setOrientation(value)
     }
 
     /// Folds an iPhone Duo through its hinge: 0 degrees closed, 180 open.
     public func setHinge(_ angle: Double) async throws {
         guard state == .live, !stopping, !device.udid.isEmpty else { throw TouchError.notLive }
+        if try await hosted({
+            try await $0.setHinge(angle)
+            return .handled
+        }) == .handled { return }
+        try await companionChannel().setHinge(angle)
+    }
+
+    /// The one rule for both roads: a host that is there takes the whole call; a host that cannot
+    /// take it hands the whole call to the proven companion; and a request the rules refuse or a
+    /// session that is stopping keeps its own answer instead of being tried again elsewhere.
+    private func hosted(_ work: (SimHostInput) async throws -> SimHostOutcome) async throws -> SimHostOutcome {
+        guard let input = simHostInput else { return .companion }
+        do {
+            return try await work(input)
+        } catch let error as TouchError {
+            switch error {
+            case .invalid, .notLive: throw error
+            case .unavailable, .failed: return .companion
+            }
+        }
+    }
+
+    private func companionChannel() async throws -> Companion {
         guard let host = context.companions,
             let channel = companion ?? host.companion(session: id, udid: device.udid, deviceSet: simulationSet)
         else {
             throw TouchError.unavailable("This Mac has no touch tool installed")
         }
         companion = channel
-        try await channel.setHinge(angle)
+        return channel
     }
 
     /// What a variant run reads first so it can put everything back: the two device settings, the
@@ -485,6 +525,7 @@ public actor PreviewSession {
         monitor?.cancel()
         await context.fastPath?.sessionEnded(id)
         if let stream { await stream.stop() }
+        if let simHostInput { await simHostInput.stop() }
         if let companion { await companion.stop() }
         if let product, !device.udid.isEmpty { try? await context.simulator.terminate(device.udid, bundleID: product.bundleID) }
         if !device.udid.isEmpty, device.name.hasPrefix("pv-") {

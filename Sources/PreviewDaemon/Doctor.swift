@@ -8,18 +8,21 @@ public struct Doctor: Sendable {
     public var simulator: any SimulatorControl
     public var tool: SimVideoTool
     public var home: String
+    public var simHost: SimHostTool?
     public var hotReload: HotReloadTools?
     public var injection: InjectionServer?
     public var inspector: InspectorTools?
     public var minimumFreeGigabytes: Double
 
     public init(
-        simulator: any SimulatorControl, tool: SimVideoTool, home: String, hotReload: HotReloadTools? = nil,
-        injection: InjectionServer? = nil, inspector: InspectorTools? = nil, minimumFreeGigabytes: Double = 8
+        simulator: any SimulatorControl, tool: SimVideoTool, home: String, simHost: SimHostTool? = nil,
+        hotReload: HotReloadTools? = nil, injection: InjectionServer? = nil, inspector: InspectorTools? = nil,
+        minimumFreeGigabytes: Double = 8
     ) {
         self.simulator = simulator
         self.tool = tool
         self.home = home
+        self.simHost = simHost
         self.hotReload = hotReload
         self.injection = injection
         self.inspector = inspector
@@ -41,6 +44,7 @@ public struct Doctor: Sendable {
                 DoctorCheck(id: "runtime", title: "An iPhone to run it on", state: .working, detail: "Checked after Xcode"))
         }
         checks.append(await streamer())
+        if let simHost { checks.append(await instantTouch(simHost)) }
         if let hotReload { checks.append(instantUpdates(hotReload)) }
         if let inspector { checks.append(screenInspector(inspector)) }
         checks.append(disk())
@@ -110,6 +114,25 @@ public struct Doctor: Sendable {
             fix: "installStreamer")
     }
 
+    /// simhost is the fast road for a device session's input and an extra: without it touches go
+    /// through the idb companion, which still works, so this row never decides whether the Mac is
+    /// ready. A binary that answers no arguments with its usage is the one this daemon runs.
+    func instantTouch(_ tool: SimHostTool) async -> DoctorCheck {
+        let title = "Instant touch"
+        guard let path = tool.locate(),
+            let output = try? await ProcessRunner.run(path, [], timeout: 20),
+            output.text.contains("usage: simhost")
+        else {
+            return DoctorCheck(
+                id: "simHost", title: title, state: .fixable,
+                detail: "Touches reach the simulator down one socket instead of through a process for each one. It is built once on this Mac.",
+                fix: "installSimHost", optional: true)
+        }
+        return DoctorCheck(
+            id: "simHost", title: title, state: .ok, detail: "simhost \(SimHostRelease.revision.prefix(7))",
+            optional: true)
+    }
+
     /// Instant updates are an extra: without them every edit is a full build, which is slower and
     /// just as right, so this row is marked optional and never decides whether the Mac is ready.
     func instantUpdates(_ tools: HotReloadTools) -> DoctorCheck {
@@ -162,11 +185,13 @@ public actor FixCenter {
     private let tool: SimVideoTool
     private let hotReload: HotReloadTools?
     private let inspector: InspectorTools?
+    private let simHost: SimHostTool?
 
-    public init(tool: SimVideoTool, hotReload: HotReloadTools? = nil, inspector: InspectorTools? = nil) {
+    public init(tool: SimVideoTool, hotReload: HotReloadTools? = nil, inspector: InspectorTools? = nil, simHost: SimHostTool? = nil) {
         self.tool = tool
         self.hotReload = hotReload
         self.inspector = inspector
+        self.simHost = simHost
     }
 
     public func job(_ id: String) -> FixJob? { jobs[id] }
@@ -206,6 +231,19 @@ public actor FixCenter {
             Task {
                 do {
                     try await inspector.install { fraction, message in
+                        Task { await self.update(id, message: message, fraction: fraction) }
+                    }
+                    self.finish(id, error: nil)
+                } catch {
+                    self.finish(id, error: "\(error)")
+                }
+            }
+        case "installSimHost":
+            guard let simHost else { return nil }
+            jobs[id] = FixJob(id: id, check: "simHost", state: .running, message: "Starting")
+            Task {
+                do {
+                    try await simHost.install { fraction, message in
                         Task { await self.update(id, message: message, fraction: fraction) }
                     }
                     self.finish(id, error: nil)

@@ -55,7 +55,8 @@ func makeContext(_ options: Options, inspector: PreviewInspector? = nil, hotRelo
         tool: tool, deviceSet: set,
         contributors: (inspector.map { [$0] } ?? []) + (hotReload.map { [$0.contributor] } ?? []),
         buildSettings: hotReload == nil ? [] : HotReloadBuild.settings, fastPath: hotReload?.strategy,
-        companions: CompanionHost(tool: tool, home: options.home, deviceSet: set))
+        companions: CompanionHost(tool: tool, home: options.home, deviceSet: set),
+        simHost: SimHostTool(home: options.home))
 }
 
 /// Where to bind. `--listen` wins over `--host`: `loopback` is this Mac only, `tailnet` is the
@@ -82,7 +83,7 @@ case "version":
 case "doctor":
     let context = makeContext(options)
     let doctor = Doctor(
-        simulator: context.simulator, tool: context.tool, home: options.home,
+        simulator: context.simulator, tool: context.tool, home: options.home, simHost: SimHostTool(home: options.home),
         hotReload: options.hotReload ? HotReloadTools(home: options.home) : nil)
     for check in await doctor.run() {
         print("\(check.state.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0)) \(check.title)\(check.detail.map { " — \($0)" } ?? "")")
@@ -120,10 +121,11 @@ default:
     let cleared = await registry.clearOrphans()
     if cleared > 0 { print("cleared \(cleared) simulator(s) left by an earlier run") }
     let doctor = Doctor(
-        simulator: context.simulator, tool: context.tool, home: options.home, hotReload: hotReload?.tools,
-        injection: hotReload?.server, inspector: inspector.tools,
+        simulator: context.simulator, tool: context.tool, home: options.home, simHost: SimHostTool(home: options.home),
+        hotReload: hotReload?.tools, injection: hotReload?.server, inspector: inspector.tools,
         minimumFreeGigabytes: ProcessInfo.processInfo.environment["PREVIEWD_MIN_FREE_GB"].flatMap(Double.init) ?? 8)
-    let fixes = FixCenter(tool: context.tool, hotReload: hotReload?.tools, inspector: inspector.tools)
+    let fixes = FixCenter(
+        tool: context.tool, hotReload: hotReload?.tools, inspector: inspector.tools, simHost: SimHostTool(home: options.home))
     let available: (@Sendable () -> Bool)? = hotReload.map { kit in { @Sendable in kit.isAvailable } }
     let touching: (@Sendable () -> Bool)? = context.companions.map { host in { @Sendable in host.isAvailable } }
     let facts = HostReader(simulator: context.simulator, tool: context.tool, hotReload: available, touch: touching)
