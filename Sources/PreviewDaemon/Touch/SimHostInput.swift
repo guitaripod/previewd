@@ -274,10 +274,17 @@ final class SimHostConnection: @unchecked Sendable {
         return open
     }
 
+    /// Starts reading the host's messages. The descriptor is closed under the write lock, so a
+    /// write that passed the open check finishes on this socket before its number can be handed to
+    /// another file.
     func start() {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in self?.readAvailable() }
-        source.setCancelHandler { [fd] in Darwin.close(fd) }
+        source.setCancelHandler { [fd, writeLock] in
+            writeLock.lock()
+            Darwin.close(fd)
+            writeLock.unlock()
+        }
         lock.lock()
         self.source = source
         lock.unlock()
